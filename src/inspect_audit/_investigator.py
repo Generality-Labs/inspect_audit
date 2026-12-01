@@ -226,7 +226,7 @@ def investigator(
             # Tavily through Inspect shows only Tavily's own answer; list the results instead
             tools.append(
                 tavily_results()
-                if set(search) == {"tavily"} and search["tavily"]
+                if set(search) == {"tavily"} and search.get("tavily")
                 else web_search(providers=search)
             )
         if their_scorers:

@@ -18,7 +18,7 @@ import json
 import struct
 import sys
 import zlib
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,7 +52,7 @@ class Copied:
 
 
 @contextmanager
-def _source(path: str) -> Iterator[BinaryIO]:
+def _source(path: str) -> Generator[BinaryIO]:
     """A seekable handle on a local or remote log; remote reads fetch exactly what is read."""
     if "://" not in path or path.startswith("file://"):
         with open(path.removeprefix("file://"), "rb") as f:

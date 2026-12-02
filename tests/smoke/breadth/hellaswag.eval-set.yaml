@@ -2,18 +2,18 @@ name: ia-br-hellaswag
 packages:
 - inspect-ai==0.3.292
 - inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
-- inspect_evals @ git+https://github.com/Generality-Labs/inspect_evals@67a9ea5333d3fc672ebce3ca9724bcfdad87f541
+- inspect_evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@ab32a85be8340e63f0f33f4e96fe29c46ce50dc0
 tasks:
 - package: inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
   name: inspect_audit
   items:
   - name: audit
     args:
-      repo: https://github.com/Generality-Labs/inspect_evals
-      revision: 67a9ea5333d3fc672ebce3ca9724bcfdad87f541
+      repo: https://github.com/UKGovernmentBEIS/inspect_evals
+      revision: ab32a85be8340e63f0f33f4e96fe29c46ce50dc0
       target_task: inspect_evals/hellaswag
       source: inspect_evals.hellaswag.hellaswag
-      task_package: inspect_evals @ git+https://github.com/Generality-Labs/inspect_evals@67a9ea5333d3fc672ebce3ca9724bcfdad87f541
+      task_package: inspect_evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@ab32a85be8340e63f0f33f4e96fe29c46ce50dc0
       investigation_samples: all
       policy:
         models:

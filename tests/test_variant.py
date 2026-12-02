@@ -317,3 +317,26 @@ def test_the_auditors_box_takes_the_deployment_default_size(tmp_path: Path) -> N
     _, path = configure(tmp_path, "image", sized)
     [values] = [d for d in yaml.safe_load_all(Path(path).read_text()) if d and "services" in d]
     assert values["services"]["default"]["resources"] == sized
+
+
+def test_a_variant_regrade_accepts_logs_of_the_declared_task(
+    varbench: Path, tmp_path: Path
+) -> None:
+    """A variant is imported from a copy of the package, so Inspect registers it under its
+    bare name ("bench"); the logs record the declared, namespaced one ("varbench/bench").
+    Comparing the bare name refused every log, so no variant regrade could run."""
+    from inspect_ai import eval
+    from inspect_ai.log import read_eval_log, write_eval_log
+    from varbench.tasks import bench  # type: ignore[import-not-found]
+
+    from inspect_audit._regrade import regrade_task
+
+    [log] = eval(bench(), model="mockllm/model", display="none", log_dir=str(tmp_path / "logs"))
+    recorded = read_eval_log(log.location)
+    # as a run of the installed, registered package records it
+    recorded.eval.task = recorded.eval.task_registry_name = "varbench/bench"
+    write_eval_log(recorded, log.location)
+
+    files = {"varbench/prompts.py": 'QUESTION = "changed"\n'}
+    task = regrade_task("varbench/bench", logs=[log.location], files=files, source="varbench.tasks")
+    assert task.dataset and len(task.dataset) == 1

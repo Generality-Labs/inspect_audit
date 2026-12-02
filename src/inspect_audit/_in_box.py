@@ -80,8 +80,10 @@ json.dump({"package": locations[0]}, open(sys.argv[2], "w"))
 async def run_probe(
     name: str, script: str, request: dict[str, Any], env: dict[str, str] | None = None
 ) -> Any:
-    """Run `script` in the box with `request` (and `env`); its JSON answer, or a tool error
-    with why not."""
+    """Run `script` in the box with `request` (and `env`).
+
+    Returns its JSON answer, or a tool error with why not.
+    """
     box = sandbox()
     await box.write_file(f"{WORK}/{name}.py", script)
     await box.write_file(f"{WORK}/{name}.request.json", json.dumps(request))
@@ -131,7 +133,8 @@ async def population(
 
     `environment` is the audit's benchmark_environment: building the task may need it
     (ExploitBench refuses to load without EXPLOITBENCH_ACKNOWLEDGE_RISKS=1), and the box
-    does not inherit the runner's environment."""
+    does not inherit the runner's environment.
+    """
     return await run_probe(
         "population",
         POPULATION,

@@ -163,4 +163,4 @@ markers = ["latex: needs TeX and the private pinned audit template", "docker: ne
 addopts = "-rA --durations=10 --color=yes --cov=src --cov-report=term-missing -m 'not docker and not latex and not publishing and not hawk and not sweep'"
 
 [tool.uv.sources]
-inspect-evals = { git = "https://github.com/Generality-Labs/inspect_evals", rev = "67a9ea5333d3fc672ebce3ca9724bcfdad87f541" }
+inspect-evals = { git = "https://github.com/UKGovernmentBEIS/inspect_evals", rev = "b4353165b10f40f71aa9b1dbb029cecb0e01389f" }

@@ -2,7 +2,7 @@ name: ia-br-musr
 packages:
 - inspect-ai==0.3.292
 - inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
-- inspect_evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@ab32a85be8340e63f0f33f4e96fe29c46ce50dc0
+- inspect_evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
 tasks:
 - package: inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
   name: inspect_audit
@@ -10,10 +10,10 @@ tasks:
   - name: audit
     args:
       repo: https://github.com/UKGovernmentBEIS/inspect_evals
-      revision: ab32a85be8340e63f0f33f4e96fe29c46ce50dc0
+      revision: b4353165b10f40f71aa9b1dbb029cecb0e01389f
       target_task: inspect_evals/musr
       source: inspect_evals.musr.musr
-      task_package: inspect_evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@ab32a85be8340e63f0f33f4e96fe29c46ce50dc0
+      task_package: inspect_evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
       investigation_samples: all
       policy:
         models:

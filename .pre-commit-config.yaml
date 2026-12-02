@@ -3,7 +3,8 @@ default_language_version:
   python: python3.12
 
 # Vendored skills stay byte-identical to upstream (src/inspect_audit/skills/VENDORED.md).
-exclude: ^src/inspect_audit/skills/
+# The Epoch page fixtures are the renderer's exact output, compared byte for byte.
+exclude: ^(src/inspect_audit/skills/|tests/fixtures/epoch_pages/)
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks

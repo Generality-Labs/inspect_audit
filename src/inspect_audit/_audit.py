@@ -24,7 +24,7 @@ from inspect_ai.tool import Tool, ToolDef, ToolError, bash, skill, tool
 from inspect_ai.util import CheckpointConfig, sandbox, store_as
 
 from . import prompts
-from ._audit_workspace import docker_box
+from ._audit_workspace import docker_box, hawk_artifact_dir
 from ._image import view_image
 from ._prices import cost_of, price_models
 from ._register import register_view
@@ -460,6 +460,7 @@ def run_eval(inv: Audit) -> Tool:
                 task_args={
                     "task": inv.task,
                     "task_args": args,
+                    **_sample_selecting(policy),
                     "logs": _logs_named(inv, rescore),
                     "judge": judges,
                     "samples": samples,
@@ -544,6 +545,7 @@ def send_investigators(inv: Audit) -> Tool:
             task_args={
                 "task": inv.task,
                 "task_args": json.loads(policy.task_args_json),
+                **_sample_selecting(policy),
                 "samples": samples,
                 "checks": checks,
                 "source": policy.source,
@@ -555,11 +557,37 @@ def send_investigators(inv: Audit) -> Tool:
                 "paper": inv.paper,
                 # the benchmark into the investigator's own box, as this job installs it
                 "install": policy.box_install(),
+                **_search_and_budget(policy, [investigator, *judges.values()]),
             },
         )
         return await inv.launch(job, JobKind.INVESTIGATION, note)
 
     return execute
+
+
+def _search_and_budget(policy: LaunchPolicy, models: list[str]) -> dict[str, Any]:
+    """The policy's investigator search and budget, as an investigation's arguments.
+
+    A budget comes with this audit's prices for the job's models (Hawk's table,
+    registered at the start), since the job itself has none (FRICTION 99, 100).
+    """
+    from inspect_ai.model import get_model_info
+
+    args: dict[str, Any] = {}
+    if search := json.loads(policy.search_json):
+        args["search"] = search
+    if (budget := policy.limits.investigator_budget_usd) is not None:
+        prices: dict[str, dict[str, float]] = {}
+        for model in dict.fromkeys(models):
+            info = get_model_info(model)
+            if info is None or info.cost is None:
+                raise ToolError(f"{model} has no price here: an investigator budget needs one")
+            prices[model] = info.cost.model_dump(
+                include={"input", "output", "input_cache_read", "input_cache_write"}
+            )
+        args["soft_cost_limit"] = budget
+        args["prices"] = prices
+    return args
 
 
 @tool
@@ -703,6 +731,123 @@ async def _continue(state: AgentState, interactive: bool) -> bool | str:
     return await operator_turn(state)
 
 
+def _sample_selecting(policy: LaunchPolicy) -> dict[str, Any]:
+    """The job argument naming the policy's sample-selecting task arguments; none when empty."""
+    return (
+        {"sample_selecting_args": list(policy.sample_selecting_args)}
+        if policy.sample_selecting_args
+        else {}
+    )
+
+
+def _logs_provenance(
+    root: Path,
+    seed: dict[str, Any],
+    task: str,
+    task_args: dict[str, Any],
+    sample_selecting_args: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    """What the supplied logs record about the build that produced them.
+
+    Compared with the benchmark installed on this host, when it is: a host without
+    the benchmark judges nothing, and the jobs, which install it, say the same thing
+    to their investigators. A log that is not the declared task at all is a notice
+    here too, not a refusal: the audit may still read it, and a job that regrades it
+    will refuse on its own.
+    """
+    from importlib.metadata import PackageNotFoundError, version
+
+    from ._logs import LogMismatchError, distribution_of, provenance_of
+
+    staged = [
+        str(root / "inputs" / str(entry["staged"]).removeprefix("/inputs/"))
+        for entry in seed.get("logs") or []
+        if entry.get("staged")
+    ]
+    package = distribution_of(task)
+    if not staged or package is None:
+        return ()
+    try:
+        version(package)
+    except PackageNotFoundError:
+        return ()
+    try:
+        return tuple(
+            provenance_of(
+                staged,
+                task_name=task,
+                task_args=task_args,
+                package=package,
+                sample_selecting_args=sample_selecting_args,
+            )
+        )
+    except LogMismatchError as ex:
+        return (f"not checked against the installed benchmark: {ex}",)
+
+
+@tool
+def load_log_samples(root: Path) -> Tool:
+    """Copy samples of a supplied remote log into its staged copy, read by range."""
+    import anyio
+    import anyio.to_thread
+
+    from ._staging import load_samples
+
+    locks: dict[str, anyio.Lock] = {}
+
+    async def execute(log: str, samples: list[str], epochs: list[int] | None = None) -> str:
+        """Copy recorded samples of a supplied remote log into the box, to read.
+
+        A remote log under /inputs/logs whose seed.json entry has an `address` holds its
+        header, every sample's summary and the reductions, but a sample only once loaded:
+        this copies the samples you name from where the log lives, exactly as recorded,
+        into that same file. Then read them with Inspect's log API like any log
+        (`read_eval_log_sample(log, id=..., epoch=..., resolve_attachments=True)`).
+        Loading again is a no-op; long transcripts take a while.
+
+        Args:
+            log: The staged log, as seed.json lists it (e.g. /inputs/logs/0/<set>/<file>.eval).
+            samples: Sample ids to load (every recorded epoch), or ["*"] for every sample.
+            epochs: Only these epochs; all recorded epochs when omitted.
+        """
+        box = sandbox()
+        async with locks.setdefault(log, anyio.Lock()):
+            # what the box already holds (a resumed audit's box outlives the host copy)
+            listed = await box.exec(
+                [
+                    "python3",
+                    "-c",
+                    "import json,sys,zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))",
+                    log,
+                ]
+            )
+            held: set[tuple[str, int]] = set()
+            if listed.success:
+                for name in json.loads(listed.stdout):
+                    stem, _, epoch = (
+                        name.removeprefix("samples/").removesuffix(".json").rpartition("_epoch_")
+                    )
+                    if name.startswith("samples/") and epoch.isdigit():
+                        held.add((stem, int(epoch)))
+            try:
+                path, copied, read = await anyio.to_thread.run_sync(
+                    lambda: load_samples(root, log, samples, epochs, held)
+                )
+            except (ValueError, OSError) as ex:
+                raise ToolError(str(ex)) from ex
+            from ._staging import staged_samples
+
+            recorded, now = await anyio.to_thread.run_sync(staged_samples, path)
+            if copied or not listed.success or held != now:
+                await box.write_file(log, path.read_bytes())
+        return (
+            f"{log}: copied {len(copied)} sample(s) as recorded ({read / 1e6:.1f} MB "
+            f"compressed); it now holds {len(now)} of the {len(recorded)} recorded samples."
+        )
+
+    return execute
+
+
 @task
 def audit(
     repo: str | None = None,
@@ -730,6 +875,7 @@ def audit(
     instructions: str | None = None,
     policy: dict[str, Any] | None = None,
     task_args: dict[str, Any] | None = None,
+    sample_selecting_args: list[str] | None = None,
     investigation_samples: list[str] | str | None = None,
     checks: list[str] | None = None,
     source: str | None = None,
@@ -737,7 +883,9 @@ def audit(
     child_secrets: list[str] | None = None,
     benchmark_environment: dict[str, str] | None = None,
     model_configs: dict[str, dict[str, Any]] | None = None,
-    publisher: str | None = None,
+    publisher: str | dict[str, Any] | None = None,
+    investigator_search: dict[str, Any] | None = None,
+    logs_access: str | None = None,
 ) -> Task:
     """Audit a benchmark, submit findings, then use the selected publisher.
 
@@ -780,14 +928,20 @@ def audit(
         auditor_image: Published auditor sandbox image for Hawk.
         box_resources: Kubernetes `resources` (requests/limits) for the auditor's box on
             k8s; None uses the deployment's sandbox default.
-        artifact_dir: Where the published report is also saved, under this sample:
-            on Hawk, the job's S3 artifacts directory. None keeps it on the host only.
+        artifact_dir: Where the published report and the findings are also saved,
+            under this sample. None: on a Hawk runner, the job's own artifacts
+            directory (`hawk download-artifacts <eval set id>` fetches them); elsewhere
+            the host only.
         instructions: Operator instructions and scope, separate from benchmark background.
         policy: The frozen permissions: `models` (auditor, investigators, subjects,
             judges: full Inspect names, the only place models are named) and `limits`
             (budget_usd, max_concurrent_jobs, coverage). Changes on resume are refused;
             start a new audit instead.
         task_args: Fixed benchmark arguments for every child job and the register.
+        sample_selecting_args: Names in `task_args` that only choose which samples run
+            (e.g. ExploitBench's `vulnerability_ids`, one CVE per log). Supplied logs may
+            record any value for them; each item is still checked against the installed
+            dataset. Every other argument must match the logs exactly.
         investigation_samples: Permitted sample IDs, or "all". Subset requests are allowed.
         checks: Permitted investigation checks; defaults to the package's available checks.
         source: Optional fixed benchmark source module for investigation jobs.
@@ -803,13 +957,26 @@ def audit(
         model_configs: Inspect ModelConfig settings keyed by full model name.
             Child models and judge roles use these fixed settings.
         publisher: Publishing package, revealed only after findings submission.
-            Defaults to latex; installed module:factory packages can replace it.
+            Defaults to latex; installed module:factory packages can replace it. A
+            mapping names one with its options, e.g. `{"name": "epoch", "full_page":
+            true}` for the whole Epoch review page.
+        investigator_search: Inspect `web_search` providers for investigators, e.g.
+            {"tavily": true}; external providers need their key in child_secrets.
+            None gives investigators no search tool (they still have the internet in
+            their box).
+        logs_access: How remote logs (`hawk:`, URLs) reach the auditor's box. "ranged"
+            (default): each `.eval` is staged as its header, every sample summary and
+            the reductions, and the `load_log_samples` tool copies any sample in from
+            where the log lives, by range, as recorded. "download": every log staged
+            whole (the runner needs disk and memory for all of them). Local logs are
+            always staged whole; investigators always read their item by range.
     """
     from ._findings import Findings, encoded, submit_findings
-    from ._publishing import PhaseTools, load_publisher, preflight_publisher
+    from ._publishing import PhaseTools, load_publisher, preflight_publisher, publisher_spec
 
     publisher = publisher or "latex"
-    selected_publisher = load_publisher(str(publisher))
+    publisher_name, publisher_options = publisher_spec(publisher)
+    selected_publisher = load_publisher(publisher)
     box = box or "docker"
     hawk_api_url = hawk_api_url or os.environ.get("HAWK_API_URL")
     interactive = bool(interactive)
@@ -826,6 +993,7 @@ def audit(
             )
     model_configs = _checked_model_configs(model_configs or {})
     child_secrets = _checked_child_secrets(child_secrets or [], runs)
+    _check_search(investigator_search or {}, runs, child_secrets)
     task_args = json.loads(canonical(task_args or {}))
     credential_mode = resolve_credential_mode(runs, credential_mode)
     # the models are the policy's alone, written by the audit's author: a model's name
@@ -852,7 +1020,9 @@ def audit(
         raise ValueError("Hawk jobs need hawk_api_url (or HAWK_API_URL)")
     if not repo:
         raise ValueError("audit needs a repo: the benchmark to audit")
-    skill_paths = _skill_paths(extra_skills or [])
+    # the publisher's audit skills come last: a report that asks the audit to be conducted
+    # its way (the Epoch review) says so after the auditor's own skills
+    skill_paths = _skill_paths(extra_skills or []) + list(selected_publisher.audit_skills)
 
     # what can be worked out is worked out: the investigated repository already says which
     # commit it is, which directory the task lives in and which paper it comes from
@@ -873,14 +1043,22 @@ def audit(
         overview or "",
         target_task,
         output_dir,
+        logs_access or "ranged",
     )
 
     (root / "work/findings.json").write_bytes(encoded(Findings().model_dump(mode="json")))
     (root / "work/findings.schema.json").write_text(
         json.dumps(Findings.model_json_schema(), indent=2)
     )
+    if selected_publisher.stage:
+        selected_publisher.stage(root / "work/analysis")
     seed_path = root / "inputs" / "seed.json"
     seed = json.loads(seed_path.read_text())
+    seed["publisher"] = {
+        "name": publisher_name,
+        **({"options": publisher_options} if publisher_options else {}),
+        "audit_skills": [Path(p).name for p in selected_publisher.audit_skills],
+    }
     if runs:
         task_package, investigation_package = _job_packages(
             runs, target_task, task_package, investigation_package, repo, revision
@@ -899,13 +1077,26 @@ def audit(
         investigation_package=investigation_package,
         investigator_image=investigator_image,
         model_configs_json=canonical(model_configs),
+        search_json=canonical(investigator_search or {}),
         models=models,
         samples=tuple(investigation_samples) if isinstance(investigation_samples, list) else None,
         checks=permitted_checks,
         task_args_json=canonical(task_args),
+        sample_selecting_args=tuple(sample_selecting_args or ()),
         environment_json=canonical(benchmark_environment),
         source=source,
         supplied_logs=tuple(sorted(set(supplied))),
+        logs_provenance=(
+            _logs_provenance(
+                root,
+                seed,
+                target_task,
+                dict(task_args or {}),
+                tuple(sample_selecting_args or ()),
+            )
+            if target_task
+            else ()
+        ),
         limits=permissions.limits,
         credential_mode=credential_mode,
         configuration_json=canonical(configuration),
@@ -941,6 +1132,10 @@ def audit(
         report_blocker(),
         register_view(target_task, launch_policy),
     ]
+    from ._staging import on_demand_logs
+
+    if on_demand_logs(seed):
+        tools.append(load_log_samples(root))
     inv = None
     if backend is not None:
         if target_task is None:
@@ -966,12 +1161,15 @@ def audit(
             "subject_models": list(models.subjects),
             "judge_models": list(models.judges),
             "supplied_logs": inv.supplied,
+            "logs_provenance": list(launch_policy.logs_provenance),
         }
     tools.append(submit_findings(root, inv, target_task, selected_publisher.validate))
     # Common shell/image/budget/blocker tools survive the handoff. Skill and job
     # capabilities are resolved per turn by Inspect, not by a second agent loop.
     common = [
-        t for t in tools if ToolDef(t).name in ("bash", "view_image", "budget", "report_blocker")
+        t
+        for t in tools
+        if ToolDef(t).name in ("bash", "view_image", "budget", "report_blocker", "load_log_samples")
     ]
     phase_tools = PhaseTools(
         root, common, [t for t in tools if t not in common], selected_publisher
@@ -985,12 +1183,16 @@ def audit(
         if box == "k8s"
         else docker_box(root, auditor_image)
     )
+    if not artifact_dir and box == "k8s":
+        artifact_dir = hawk_artifact_dir()
+        if artifact_dir:
+            logger.info("artifact_dir defaults to this Hawk job's own folder: %s", artifact_dir)
     if artifact_dir:
         (root / "artifacts.json").write_text(json.dumps({"artifact_dir": artifact_dir}))
     elif box == "k8s":
         logger.warning(
-            "no artifact_dir: the published report stays on this host only, and on a "
-            "Hawk runner it is lost when the pod ends"
+            "no artifact_dir, and this is not a Hawk runner: the published report stays on "
+            "this host only, and in a pod it is lost when the pod ends"
         )
 
     async def on_continue(state: AgentState) -> bool | str:
@@ -1062,8 +1264,17 @@ def audit(
                     if instructions
                     else ""
                 )
-                + "Read /inputs/seed.json and invoke the auditing skill. Begin the "
-                "audit autonomously.",
+                + "Read /inputs/seed.json and invoke the auditing skill. "
+                + (
+                    "The report is published by the "
+                    f"{publisher_name} publisher, whose "
+                    f"{', '.join(Path(p).name for p in selected_publisher.audit_skills)} "
+                    "skill says how this audit is conducted and rated: invoke it too, "
+                    "and follow it where the two differ. "
+                    if selected_publisher.audit_skills
+                    else ""
+                )
+                + "Begin the audit autonomously.",
             )
         ],
         scorer=audit_outcome(),
@@ -1115,6 +1326,31 @@ def _checked_model_configs(requested: dict[str, dict[str, Any]]) -> dict[str, di
             raise ValueError("model credentials belong in the environment or child_secrets")
         configured[name] = parsed.model_dump(mode="json", exclude_none=True)
     return configured
+
+
+# the keys Inspect's external web_search providers read, in the runner that calls them
+SEARCH_KEYS = {
+    "tavily": ["TAVILY_API_KEY"],
+    "exa": ["EXA_API_KEY"],
+    "google": ["GOOGLE_CSE_API_KEY", "GOOGLE_CSE_ID"],
+}
+
+
+def _check_search(search: dict[str, Any], runs: str | None, child_secrets: list[str]) -> None:
+    """Refuse a search configuration the investigators could not use."""
+    from inspect_ai.tool import WebSearchProviders
+
+    if unknown := set(search) - set(WebSearchProviders.__annotations__):
+        raise ValueError(f"investigator_search names unknown providers: {sorted(unknown)}")
+    if runs == "hawk":
+        missing = [
+            k for p in search if search[p] for k in SEARCH_KEYS.get(p, []) if k not in child_secrets
+        ]
+        if missing:
+            raise ValueError(
+                f"investigator_search needs {', '.join(missing)} in child_secrets (and in "
+                "this runner's environment: hawk eval-set run --secret NAME)"
+            )
 
 
 def _checked_child_secrets(names: list[str], runs: str | None) -> list[str]:

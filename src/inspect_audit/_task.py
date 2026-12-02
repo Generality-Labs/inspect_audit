@@ -20,7 +20,7 @@ from inspect_ai.util import registry_create, registry_info
 from ._compose import UnsupportedBenchmarkError, investigation_compose, their_compose, their_sandbox
 from ._investigator import investigator
 from ._k8s import investigation_k8s
-from ._logs import LogIndex, LogMismatchError, index_logs
+from ._logs import LogIndex, LogMismatchError, distribution_of, index_logs
 from ._source import SourceCopy, collect_directory, collect_source
 from ._verdicts import investigation_items, item_scorer
 
@@ -205,6 +205,7 @@ def investigation_task(
     samples: Sequence[str] | Literal["all"],
     checks: Sequence[str],
     task_args: dict[str, Any] | None = None,
+    sample_selecting_args: Sequence[str] = (),
     logs: Sequence[str] | None = None,
     judge: dict[str, str] | None = None,
     judge_configs: dict[str, dict[str, Any]] | None = None,
@@ -223,6 +224,7 @@ def investigation_task(
     time_limit: int | None = None,
     working_limit: int | None = None,
     investigator_model: Model | None = None,
+    soft_cost_limit: float | None = None,
 ) -> Task:
     """Build the investigation of a benchmark task.
 
@@ -232,6 +234,8 @@ def investigation_task(
         samples: The sample ids to investigate, or `"all"`.
         checks: The checks to run on each sample, by skill name.
         task_args: The benchmark task's arguments, exactly as the logs ran it.
+        sample_selecting_args: Names in `task_args` that only select samples (e.g.
+            `vulnerability_ids`): logs may record other values for them.
         logs: `.eval` files recording attempts at this task; every header must
             match the declared task, arguments and installed benchmark version.
         judge: Model roles for their scorers (the LLM judge), role -> model. Taken
@@ -266,6 +270,8 @@ def investigation_task(
         message_limit: The investigator's message limit (the benchmark's is not inherited).
         time_limit: The investigator's time limit, seconds.
         working_limit: The investigator's working-time limit, seconds.
+        soft_cost_limit: Dollars per investigator after which it is stopped and asked for
+            its best estimate on every check (see `investigator`); its models must be priced.
     """
     if isinstance(task, Task):
         if task_args:
@@ -274,7 +280,7 @@ def investigation_task(
     else:
         their = registry_create("task", task, **(task_args or {}))
         name = registry_info(their).name
-        package = name.split("/")[0] if "/" in name else None
+        package = distribution_of(name)
     scoped = investigation_items(list(checks))
 
     dataset, _ = numbered(their)
@@ -291,10 +297,24 @@ def investigation_task(
         raise ValueError("assessment_ids names samples that are not being investigated")
 
     index = (
-        index_logs(list(logs), task_name=name, task_args=dict(task_args or {}), package=package)
+        index_logs(
+            list(logs),
+            task_name=name,
+            task_args=dict(task_args or {}),
+            package=package,
+            sample_selecting_args=sample_selecting_args,
+        )
         if logs is not None
         else None
     )
+    if index is not None and index.provenance:
+        notes = ((notes + "\n\n") if notes else "") + (
+            "Provenance of the supplied logs: "
+            + "; ".join(index.provenance)
+            + ". The benchmark code in your box is not the build that produced the "
+            "recorded grades, so a grade you reproduce, or fail to, may differ for that "
+            "reason alone; say so in your explanation where it matters."
+        )
     roles = judge_roles(index, judge)
     configured_roles = configured_judges(index, roles, judge_configs)
     if index is not None:
@@ -340,6 +360,7 @@ def investigation_task(
         search=search,
         model=investigator_model,
         install=install,
+        soft_cost_limit=soft_cost_limit,
     )
 
     # every setting of theirs that would govern the investigator is replaced, not inherited

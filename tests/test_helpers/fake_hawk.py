@@ -36,6 +36,13 @@ class FakeJob:
     samples: list[SampleUsage] = field(default_factory=list)
     runner_log: list[str] = field(default_factory=list)
     stopped: bool = False
+    # its pods' phases, as job-status reports them
+    pods: list[str] = field(default_factory=list)
+    # eval-set-status's own word, when it differs from job-status's (Hawk 4.2's
+    # job-status reads "pending" for a finished job its warehouse never imported)
+    live_status: str | None = None
+    # positions of samples that ended in an error (done, phase "errored")
+    errored: set[int] = field(default_factory=set)
 
 
 class FakeHawk:
@@ -51,6 +58,11 @@ class FakeHawk:
         # Hawk unreachable for status and monitoring calls
         self.down = False
         self.tokens_seen: list[str] = []
+        self.bytes_served = 0
+        """Bytes of logs served by range (hawksrc://): what a reader actually fetched."""
+        # a sample's artifact tree, served as Hawk's sample-artifacts API serves it:
+        # (eval set id, sample uuid) -> the local folder holding it
+        self.artifacts: dict[tuple[str, str], Path] = {}
         # the identity provider's side: refresh tokens presented, and whether it rotates them
         self.grants: list[str] = []
         self.rotate = True
@@ -133,7 +145,14 @@ class FakeHawk:
         reply = monitoring.JobStatusResponse(
             job_type="eval_set",
             status=job.status,  # pyright: ignore[reportArgumentType]
-            pod_status=None,
+            pod_status=monitoring.PodStatusData(
+                pods=[
+                    monitoring.PodStatusInfo(name=f"pod-{n}", namespace="fake", phase=phase)
+                    for n, phase in enumerate(job.pods)
+                ]
+            )
+            if job.pods
+            else None,
             details=monitoring.EvalSetDetails(import_summary=None, warehouse_sample_count=0),
         )
         return web.json_response(json.loads(reply.model_dump_json()))
@@ -146,8 +165,11 @@ class FakeHawk:
             monitoring.SampleStatus(
                 id=str(n + 1),
                 epoch=1,
-                phase="completed" if finished else "running",  # pyright: ignore[reportArgumentType]
+                phase=("errored" if n in job.errored else "completed")  # pyright: ignore[reportArgumentType]
+                if finished
+                else "running",
                 completed=finished,
+                error="RuntimeError: boom" if finished and n in job.errored else None,
                 model_usage=None
                 if usage is None
                 else {
@@ -161,7 +183,7 @@ class FakeHawk:
             etag="0",
             data=monitoring.EvalSetStatus(
                 job_id=request.match_info["id"],
-                status=job.status,  # pyright: ignore[reportArgumentType]
+                status=job.live_status or job.status,  # pyright: ignore[reportArgumentType]
                 progress=monitoring.StatusProgress(),
                 tasks=[
                     monitoring.TaskStatus(
@@ -215,6 +237,39 @@ class FakeHawk:
                 return web.FileResponse(path)
         raise web.HTTPNotFound()
 
+    async def _source_listing(self, request: web.Request) -> web.Response:
+        """`GET /sources/{id}`: an eval set's logs with size and ETag (hawksrc://)."""
+        self._seen(request)
+        job = self.jobs.get(request.match_info["id"])
+        files = [
+            {
+                "name": p.name,
+                "size": p.stat().st_size,
+                "etag": f"e{p.stat().st_mtime_ns}",
+                "mtime": 0.0,
+            }
+            for p in (job.logs if job else [])
+        ]
+        return web.json_response({"files": files, "next_start_after": None})
+
+    async def _source_sign(self, request: web.Request) -> web.Response:
+        self._seen(request)
+        body = await request.json()
+        return web.json_response(
+            {"urls": {path: f"{self.url}/source-files/{path}" for path in body["paths"]}}
+        )
+
+    async def _source_file(self, request: web.Request) -> web.Response:
+        """A presigned GET: a byte range only, as S3 serves one; counted."""
+        run_id, name = request.match_info["id"], request.match_info["name"]
+        [path] = [p for p in self.jobs[run_id].logs if p.name == name]
+        first, _, last = request.headers["Range"].removeprefix("bytes=").partition("-")
+        with path.open("rb") as f:
+            f.seek(int(first))
+            data = f.read(int(last) - int(first) + 1)
+        self.bytes_served += len(data)
+        return web.Response(status=206, body=data)
+
     async def _prices(self, request: web.Request) -> web.Response:
         self._seen(request)
         return web.json_response(self.prices)
@@ -238,6 +293,37 @@ class FakeHawk:
             reply["refresh_token"] = f"refresh-{n}"
         return web.json_response(reply)
 
+    async def _artifact_listing(self, request: web.Request) -> web.Response:
+        self._seen(request)
+        root = self.artifacts[(request.match_info["id"], request.match_info["sample"])]
+        entries = [
+            {
+                "name": p.name,
+                "key": p.relative_to(root).as_posix(),
+                "size_bytes": p.stat().st_size,
+                "last_modified": None,
+            }
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+        ]
+        return web.json_response({"entries": entries, "truncated": False})
+
+    async def _artifact_url(self, request: web.Request) -> web.Response:
+        self._seen(request)
+        eval_set, sample = request.match_info["id"], request.match_info["sample"]
+        key = request.match_info["path"]
+        assert (self.artifacts[(eval_set, sample)] / key).is_file()
+        return web.json_response(
+            {
+                "url": f"{self.url}/artifact-files/{eval_set}/{sample}/{key}",
+                "expires_in_seconds": 900,
+            }
+        )
+
+    async def _artifact_file(self, request: web.Request) -> web.StreamResponse:
+        root = self.artifacts[(request.match_info["id"], request.match_info["sample"])]
+        return web.FileResponse(root / request.match_info["path"])
+
     async def _moved(self, request: web.Request) -> web.Response:
         raise web.HTTPFound(f"{self.url}/elsewhere")
 
@@ -255,7 +341,15 @@ class FakeHawk:
         app.router.add_get("/view/logs/logs", self._log_files)
         app.router.add_post("/view/logs/log-download-urls", self._download_urls)
         app.router.add_get("/files/{id}/{name}", self._file)
+        app.router.add_get("/sources/{id}", self._source_listing)
+        app.router.add_post("/sources/sign", self._source_sign)
+        app.router.add_get("/source-files/{id}/{name}", self._source_file)
         app.router.add_get("/usage/prices", self._prices)
+        app.router.add_get("/meta/samples/{id}/{sample}/artifacts", self._artifact_listing)
+        app.router.add_get(
+            "/meta/samples/{id}/{sample}/artifacts/file/{path:.+}", self._artifact_url
+        )
+        app.router.add_get("/artifact-files/{id}/{sample}/{path:.+}", self._artifact_file)
         app.router.add_post("/middleman/permitted_models_info", self._permitted)
         # a proxy path that redirects: credentials must not follow it
         app.router.add_put("/middleman/moved", self._moved)

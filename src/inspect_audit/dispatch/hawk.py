@@ -61,6 +61,14 @@ def hawk_config(job: Job, *, restricted: bool = False) -> dict[str, Any]:
             }
         return {"package": "inspect-ai", "items": [item]}
 
+    def declared(model: str) -> dict[str, Any]:
+        # Hawk's additional models take a name only (`extra="forbid"`): a declaration
+        # gives the job the provider's credentials, nothing more. A judge's settings
+        # reach it through the task's own arguments (an investigation's
+        # `judge_configs`, set by the authoriser); the Epoch SimpleQA audit's grading
+        # job was refused for a judge declared with its reasoning effort here
+        return {"package": "inspect-ai", "items": [{"name": model}]}
+
     item: dict[str, Any] = {"name": task_name, "args": job.task_args}
     if job.sample_ids is not None:
         item["sample_ids"] = job.sample_ids
@@ -105,7 +113,7 @@ def hawk_config(job: Job, *, restricted: bool = False) -> dict[str, Any]:
     benchmark_args = job.task_args if own else job.task_args.get("task_args") or {}
     named = [*judges, *argument_models(benchmark_args)]
     if named:
-        config["additional_models"] = [group(m) for m in dict.fromkeys(named)]
+        config["additional_models"] = [declared(m) for m in dict.fromkeys(named)]
     if restricted:
         sources = (job.task_args.get("logs") or []) if investigation else []
         if any(not str(source).startswith("hawk:") for source in sources):
@@ -133,6 +141,45 @@ def hawk_state(word: Any) -> JobState:
         "deleted": JobState.FAILED,
         "stuck": JobState.STUCK,
     }.get(None if word is None else str(word), JobState.RUNNING)
+
+
+def _finished_but_unimported(found: Any) -> bool:
+    """Job-status that may hide a finished job: not started or still importing, no pods.
+
+    "importing" is Hawk 4.2's word ("Importing samples" in its CLI) for a job whose
+    pods are gone while the warehouse import is pending or in progress; one that never
+    completes leaves the job there for good. Only when Hawk's pod read succeeded and
+    found none (`pod_status_error` unset): a failed read is no evidence the pods are
+    gone.
+    """
+    pods = found.pod_status.pods if found.pod_status is not None else []
+    return (
+        str(found.status) in {"pending", "queued", "unknown", "importing"}
+        and not pods
+        and getattr(found, "pod_status_error", None) is None
+    )
+
+
+# a sample's phases in Hawk's live status once it can change no more
+_SAMPLE_ENDED = frozenset({"completed", "errored", "limit", "canceled"})
+
+
+def _finished_state(live: Any) -> JobState | None:
+    """A finished job's state from Hawk's live eval-set status, read from its logs.
+
+    Its tasks read and every sample ended: complete when Hawk says so, which it does
+    when any sample finished even if others errored (the log reads "error"; the
+    scored samples are collected and the errored ones show unresolved, to re-send);
+    failed when every sample errored. None while anything may still change.
+    """
+    samples = [s for task in live.tasks for s in task.samples or []]
+    if (
+        "tasks" in (live.errors or {})
+        or not samples
+        or not all(s.completed or str(s.phase) in _SAMPLE_ENDED for s in samples)
+    ):
+        return None
+    return {"complete": JobState.COMPLETE, "failed": JobState.FAILED}.get(str(live.status))
 
 
 async def submit_eval_set(
@@ -335,6 +382,15 @@ class HawkRuns:
     async def status(self, run_id: str) -> JobState:
         async with self._client() as client:
             found = await client.get_job_status(run_id)
+            if found is not None and _finished_but_unimported(found):
+                # Hawk 4.2's job-status reads "pending" for a finished job whose pods
+                # are gone when the warehouse never imported its log, and "importing"
+                # when its import never finishes (`monitoring_server._derive_job_status`),
+                # so it would stay "running" here forever. Its live eval-set status
+                # reads the log itself: once every sample has ended, its word stands.
+                live = await client.get_eval_set_status(run_id)
+                if (state := _finished_state(live)) is not None:
+                    return state
         return hawk_state(found.status if found is not None else None)
 
     async def usage(self, run_id: str) -> tuple[dict[str, Any], int]:
@@ -467,6 +523,68 @@ def fetch_eval_sets(eval_sets: str) -> str:
             files = await download(address, token, fetched / address.partition("/")[0], api)
             if not files:
                 raise ValueError(f"No .eval files found in Hawk eval set {address!r}")
+
+    from .._sync import run
+
+    run(fetch())
+    return str(fetched)
+
+
+async def download_artifacts(address: str, token: str, out_dir: Path, api_url: str) -> int:
+    """A Hawk sample's artifacts under one folder, into `out_dir`, keeping their paths.
+
+    `address` is `<eval set id>/artifacts/<sample uuid>[/<folder>]`, as `hawk fs ls`
+    names it under `evals/`. Through `HawkClient`'s sample-artifact listing and
+    presigned URLs, with the token it is given. A truncated listing, or a collapsed
+    folder whose files are not listed, is refused: the copy would be incomplete.
+    """
+    from hawk.cli.download import download_file
+    from hawk.client import HawkClient
+
+    eval_set, _, rest = address.partition("/")
+    kind, _, rest = rest.partition("/")
+    sample, _, folder = rest.partition("/")
+    if kind != "artifacts" or not eval_set or not sample:
+        raise ValueError(
+            f"hawk:{address}: name a sample's artifacts as "
+            "hawk:<eval set id>/artifacts/<sample uuid>[/<folder>]"
+        )
+    prefix = folder.strip("/") + "/" if folder.strip("/") else ""
+    async with HawkClient(token=token, api_url=api_url) as client:
+        listing = await client.list_sample_artifacts(eval_set, sample)
+        if listing.truncated:
+            raise ValueError(f"hawk:{address}: Hawk truncated the artifact listing")
+        entries = [e for e in listing.entries if e.key.startswith(prefix)]
+        if collapsed := [e.key for e in entries if e.collapsed]:
+            raise ValueError(f"hawk:{address}: folders not listed in full: {', '.join(collapsed)}")
+        for entry in entries:
+            relative = Path(entry.key.removeprefix(prefix))
+            if relative.is_absolute() or ".." in relative.parts:
+                raise ValueError(f"hawk:{address}: unsafe artifact path {entry.key!r}")
+            destination = out_dir / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            presigned = await client.get_sample_artifact_file_url(eval_set, sample, entry.key)
+            await download_file(presigned.url, destination)
+    return len(entries)
+
+
+def fetch_artifacts(address: str) -> str:
+    """A Hawk sample's artifact folder, downloaded to a reproducible local folder.
+
+    `<eval set id>/artifacts/<sample uuid>[/<folder>]`; Hawk's API is HAWK_API_URL and
+    the token this process's own (`HawkLogin`), as for `fetch_eval_sets`.
+    """
+    api = os.environ.get("HAWK_API_URL")
+    if not api:
+        raise ValueError("fetching hawk: artifacts needs HAWK_API_URL, Hawk's API address")
+    from .._paths import stable_dir
+
+    fetched = stable_dir("hawk-artifacts", address)
+
+    async def fetch() -> None:
+        token = await HawkLogin(api).access_token()
+        if not await download_artifacts(address, token, fetched, api):
+            raise ValueError(f"No artifacts found at hawk:{address}")
 
     from .._sync import run
 

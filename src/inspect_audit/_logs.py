@@ -5,8 +5,10 @@ Read native logs on the host; export selected content through tools.
 """
 
 import inspect
+import os
 import re
-from collections.abc import Sequence
+import sys
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from logging import getLogger
@@ -24,6 +26,14 @@ from inspect_ai.model import ModelConfig
 from inspect_ai.tool import ToolError
 
 logger = getLogger(__name__)
+
+
+IGNORE_LOG_TASK_ARGS = "INSPECT_AUDIT_IGNORE_LOG_TASK_ARGS"
+"""Comma-separated task arguments a supplied log may pass without the audit declaring them."""
+
+
+def _ignored_log_task_args() -> set[str]:
+    return {a.strip() for a in os.environ.get(IGNORE_LOG_TASK_ARGS, "").split(",") if a.strip()}
 
 
 class LogMismatchError(ValueError):
@@ -66,6 +76,9 @@ class LogIndex:
     eval_models: set[str] = field(default_factory=set)
     shuffled: bool = False
     """Whether any recorded run shuffled its dataset (positional ids then unstable)."""
+    provenance: list[str] = field(default_factory=list)
+    """How the logs' recorded benchmark build differs from the installed one; empty when
+    it matches. Said to the investigators and on the page, never a refusal."""
 
     def for_sample(self, sample_id: str) -> list[Attempt]:
         return self.attempts.get(sample_id, [])
@@ -116,11 +129,53 @@ WRAPPER = "inspect_audit/benchmark"
 WRAPPED = "inspect_audit_benchmark"
 
 
-def _installed(package: str) -> str:
+def distribution_of(task_name: str) -> str | None:
+    """The distribution that provides a registry task, from the task's namespace.
+
+    `inspect_evals/simpleqa` is provided by the distribution `inspect_evals`, and the
+    two names coincide; `bench/simpleqa_verified_anti_abstention` is provided by
+    `epoch-bench`, and the namespace alone is not a distribution anyone installed.
+    The import name maps to its distribution through the installed metadata; a
+    namespace the metadata does not know is taken as the distribution name.
+    """
+    if "/" not in task_name:
+        return None
+    namespace = task_name.split("/")[0]
+    from importlib.metadata import packages_distributions
+
+    known = packages_distributions().get(namespace)
+    return known[0] if known else namespace
+
+
+def _build_notice(package: str, logged: str | None, recorded: dict[str, str]) -> str | None:
+    """How a log's recorded benchmark build differs from the installed one, or None.
+
+    A different build is not refused: an Epoch review regrades Epoch's logs with a
+    reconstruction of a private package, and the point of the review is to look for
+    problems in them. It is said, on every job and on the page, so a regrade that
+    disagrees with a recorded grade has the build difference as a named suspect.
+    """
     try:
-        return version(package)
+        installed = version(package)
     except PackageNotFoundError:
-        raise LogMismatchError(f"the benchmark package {package!r} is not installed") from None
+        return (
+            f"no distribution named {package!r} is installed here, so the build that "
+            "produced the log could not be compared with the one regrading it"
+        )
+    if logged is None:
+        others = ", ".join(f"{n} {v}" for n, v in sorted(recorded.items()) if n != "inspect_ai")
+        return (
+            f"produced without recording a {package} version"
+            + (f" (its recorded packages: {others})" if others else "")
+            + f"; {package} {installed} is installed, so the recorded grades come from a "
+            "different build of the benchmark"
+        )
+    if same_build(logged, installed):
+        return None
+    return (
+        f"produced by {package} {logged}; {package} {installed} is installed, so the "
+        "recorded grades come from a different build of the benchmark"
+    )
 
 
 def _same_task(recorded: str, task_file: str | None, task_name: str) -> bool:
@@ -148,6 +203,11 @@ def _same_task(recorded: str, task_file: str | None, task_name: str) -> bool:
     return len(logged) >= 2 and declared[-2:] == logged[-2:]
 
 
+def _binding(args: dict[str, Any], sample_selecting: Collection[str]) -> dict[str, Any]:
+    """The arguments a log must share with the declaration: all but the sample-selecting ones."""
+    return {key: value for key, value in args.items() if key not in sample_selecting}
+
+
 def _check_header(
     path: str,
     header: EvalLog,
@@ -155,7 +215,19 @@ def _check_header(
     task_name: str,
     task_args: dict[str, Any],
     package: str | None,
-) -> None:
+    sample_selecting_args: Collection[str] = (),
+) -> str | None:
+    """Refuse a log of another task or other task arguments; say when the build differs.
+
+    `sample_selecting_args` name arguments that only choose which samples run (e.g.
+    ExploitBench's `vulnerability_ids`, one CVE per log): a log may record any value
+    for them, as its items are still checked one by one against the installed dataset
+    (`check_same_items`). Every other argument binds.
+
+    The returned notice names the difference; None when the build matches or no
+    package was named.
+    """
+    task_args = _binding(task_args, sample_selecting_args)
     spec = header.eval
     if spec.task_registry_name == WRAPPER:
         # the auditor's `benchmark` wrapper: its header names the wrapper, and the
@@ -163,17 +235,18 @@ def _check_header(
         wrapped = (spec.metadata or {}).get(WRAPPED)
         if not isinstance(wrapped, dict):
             raise LogMismatchError(f"{path} is a benchmark-wrapper log with no recorded run")
-        if wrapped.get("task") != task_name or wrapped.get("task_args") != task_args:
+        recorded_args = wrapped.get("task_args")
+        if isinstance(recorded_args, dict):
+            recorded_args = _binding(recorded_args, sample_selecting_args)
+        if wrapped.get("task") != task_name or recorded_args != task_args:
             raise LogMismatchError(
                 f"{path} wrapped {wrapped.get('task')!r} with {wrapped.get('task_args')!r}, "
                 f"not the declared {task_name!r} with {task_args!r}"
             )
-        if package is not None and not same_build(str(wrapped.get("version")), _installed(package)):
-            raise LogMismatchError(
-                f"{path} was produced by {package} {wrapped.get('version')}; "
-                f"{_installed(package)} is installed"
-            )
-        return
+        if package is None:
+            return None
+        recorded_version = wrapped.get("version")
+        return _build_notice(package, str(recorded_version) if recorded_version else None, {})
     recorded = spec.task_registry_name or spec.task
     if not _same_task(recorded, spec.task_file, task_name):
         raise LogMismatchError(f"{path} records task {recorded!r}, not the declared {task_name!r}")
@@ -183,7 +256,17 @@ def _check_header(
                 f"{path} ran {task_name} with {key}={spec.task_args.get(key)!r}, "
                 f"not the declared {value!r}"
             )
-    undeclared = set(spec.task_args_passed) - set(task_args)
+    undeclared = set(spec.task_args_passed) - set(task_args) - set(sample_selecting_args)
+    # Opt-in, for logs from another build whose task took an argument the installed one
+    # does not (MirrorCode 0.1.202's `inspect_log_public`): the operator names it in
+    # benchmark_environment, frozen in the launch policy, and every job reads it here.
+    ignored = undeclared & _ignored_log_task_args()
+    if ignored:
+        logger.warning(
+            f"{path} passed task argument(s) {', '.join(sorted(ignored))}; ignored as "
+            f"{IGNORE_LOG_TASK_ARGS} declares"
+        )
+        undeclared -= ignored
     if undeclared:
         raise LogMismatchError(
             f"{path} passed task argument(s) the investigation does not declare: "
@@ -198,18 +281,46 @@ def _check_header(
             f"{path} was produced by inspect_ai {logged_inspect}; this run uses "
             f"{version('inspect_ai')}: regrades may differ for that reason"
         )
-    if package is not None:
-        try:
-            installed = version(package)
-        except PackageNotFoundError:
-            raise LogMismatchError(f"the benchmark package {package!r} is not installed") from None
-        logged = spec.packages.get(package)
-        if logged is None:
-            raise LogMismatchError(f"{path} does not record which {package} version produced it")
-        if not same_build(logged, installed):
-            raise LogMismatchError(
-                f"{path} was produced by {package} {logged}; {installed} is installed"
-            )
+    if package is None:
+        return None
+    return _build_notice(package, spec.packages.get(package), dict(spec.packages))
+
+
+def _aggregate(notices: dict[str, int], total: int) -> list[str]:
+    """One line per distinct notice, with how many of the logs it covers."""
+    return [
+        f"{count} of {total} log{'s' if total != 1 else ''} {notice}"
+        for notice, count in notices.items()
+    ]
+
+
+def provenance_of(
+    files: Sequence[str],
+    *,
+    task_name: str,
+    task_args: dict[str, Any],
+    package: str | None,
+    sample_selecting_args: Collection[str] = (),
+) -> list[str]:
+    """What the logs say about the build that produced them, against the installed one.
+
+    The header check alone, for a host that stages the logs without indexing their
+    attempts (the audit, at its start); the same notices `index_logs` records.
+    """
+    notices: dict[str, int] = {}
+    for path in files:
+        header = read_eval_log(path, header_only=True)
+        notice = _check_header(
+            path,
+            header,
+            task_name=task_name,
+            task_args=task_args,
+            package=package,
+            sample_selecting_args=sample_selecting_args,
+        )
+        if notice:
+            notices[notice] = notices.get(notice, 0) + 1
+    return _aggregate(notices, len(files))
 
 
 def _scorer_models(path: str, sample_id: str | int, epoch: int) -> set[str]:
@@ -228,12 +339,30 @@ def _scorer_models(path: str, sample_id: str | int, epoch: int) -> set[str]:
     return walk(event_tree(sample.events or []), False)
 
 
+def _smallest(summaries: list[Any], path: str) -> Any:
+    """The summary whose recorded sample is cheapest to read, or None for none.
+
+    A remote log is read by range, and one scored sample is all `_scorer_models` needs:
+    the smallest entry, not a whole transcript of the longest attempt. A JSON log (no
+    entries to measure) gives its first.
+    """
+    if not summaries:
+        return None
+    if not path.endswith(".eval"):
+        return summaries[0]
+    from ._eval_slice import recorded_samples
+
+    sizes = recorded_samples(path)
+    return min(summaries, key=lambda s: sizes.get((str(s.id), s.epoch), sys.maxsize))
+
+
 def index_logs(
     files: Sequence[str],
     *,
     task_name: str,
     task_args: dict[str, Any],
     package: str | None,
+    sample_selecting_args: Collection[str] = (),
 ) -> LogIndex:
     """Check every declared log against the declared run and index its attempts."""
     if not files:
@@ -241,9 +370,19 @@ def index_logs(
     index = LogIndex()
     seen: dict[tuple[str, str, int], str] = {}
     roles_seen: dict[str, str] | None = None
+    notices: dict[str, int] = {}
     for path in files:
         header = read_eval_log(path, header_only=True)
-        _check_header(path, header, task_name=task_name, task_args=task_args, package=package)
+        notice = _check_header(
+            path,
+            header,
+            task_name=task_name,
+            task_args=task_args,
+            package=package,
+            sample_selecting_args=sample_selecting_args,
+        )
+        if notice:
+            notices[notice] = notices.get(notice, 0) + 1
         roles = _roles(header)
         if roles_seen is not None and roles != roles_seen:
             raise LogMismatchError(
@@ -287,7 +426,7 @@ def index_logs(
                     error=summary.error,
                 )
             )
-        scored = next((s for s in summaries if s.scores), None)
+        scored = _smallest([s for s in summaries if s.scores], path)
         if scored is not None:
             try:
                 index.scorer_models |= _scorer_models(path, scored.id, scored.epoch)
@@ -297,6 +436,9 @@ def index_logs(
                     "log): it has no transcripts to investigate"
                 ) from None
     index.judges = roles_seen or {}
+    index.provenance = _aggregate(notices, len(files))
+    for line in index.provenance:
+        logger.warning("supplied logs: %s", line)
     return index
 
 
@@ -304,13 +446,17 @@ def sliced_logs(index: LogIndex, sample_id: str) -> dict[str, bytes]:
     """This sample's recorded attempts, as Inspect logs: one per source log.
 
     Each keeps its source log's header (task, args, models, results for the whole run)
-    and only this sample's epochs. Written in Inspect's JSON log format: Inspect reads
-    it like any log, and so does plain `json`, so the box needs nothing installed.
-    Written on the host; the box gets the bytes.
+    and only this sample's epochs. An `.eval` source gives an `.eval` slice: its
+    sample entries copied as recorded (still compressed, attachments included) and
+    read from a remote log by range, so a job never downloads or inflates whole logs
+    (`_eval_slice`). A JSON source gives a JSON slice. Inspect reads either like any
+    log. Written on the host; the box gets the bytes.
     """
     import tempfile
 
     from inspect_ai.log import write_eval_log
+
+    from ._eval_slice import slice_eval
 
     by_log: dict[str, list[Attempt]] = {}
     for attempt in index.for_sample(sample_id):
@@ -318,15 +464,21 @@ def sliced_logs(index: LogIndex, sample_id: str) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
     with tempfile.TemporaryDirectory(prefix="sliced-logs-") as tmp:
         for n, (log, attempts) in enumerate(sorted(by_log.items())):
-            header = read_eval_log(log, header_only=True)
-            samples = [
-                read_eval_log_sample(log, id=a.sample_id, epoch=a.epoch, resolve_attachments=True)
-                for a in attempts
-            ]
             stem = log.rstrip("/").rsplit("/", 1)[-1].removesuffix(".eval").removesuffix(".json")
-            name = f"{n:02d}-{stem}.json"
-            out = f"{tmp}/{name}"
-            write_eval_log(header.model_copy(update={"samples": samples}), out, format="json")
-            with open(out, "rb") as f:
-                files[name] = f.read()
+            if log.endswith(".eval"):
+                name = f"{n:02d}-{stem}.eval"
+                slice_eval(log, Path(tmp) / name, [(a.sample_id, a.epoch) for a in attempts])
+            else:
+                header = read_eval_log(log, header_only=True)
+                samples = [
+                    read_eval_log_sample(
+                        log, id=a.sample_id, epoch=a.epoch, resolve_attachments=True
+                    )
+                    for a in attempts
+                ]
+                name = f"{n:02d}-{stem}.json"
+                write_eval_log(
+                    header.model_copy(update={"samples": samples}), f"{tmp}/{name}", format="json"
+                )
+            files[name] = (Path(tmp) / name).read_bytes()
     return files

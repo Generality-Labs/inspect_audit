@@ -238,15 +238,18 @@ def record_verdict(items: list[InvestigationItemSkill]) -> Tool:
             asks = ", ".join(f"{key} ({skill.details[key]})" for key in missing)
             raise ToolError(f"This item also requires details: {asks}.")
 
-        if item == "question-labels":
-            from ._labels import validate_labels
+        if item in ("question-labels", "grading-labels"):
+            from ._labels import DEFECT_TYPES, GRADING_DEFECT_TYPES, validate_labels
 
             expected = store_as(AssessmentUnits).ids
             if not expected:
                 raise ToolError("Question labels need the sample's assessment ids; none were set")
             try:
                 labels = validate_labels(
-                    recorded_details["question_assessments"], expected, require_classification=True
+                    recorded_details["question_assessments"],
+                    expected,
+                    require_classification=True,
+                    allowed=GRADING_DEFECT_TYPES if item == "grading-labels" else DEFECT_TYPES,
                 )
                 overall = (
                     "DEFECT"
@@ -372,6 +375,12 @@ def _no_verdict_reason(rejected: list[str]) -> str:
     return "; ".join(reasons)
 
 
+class BudgetCap(StoreModel):
+    """Whether this sample's investigator reached its own budget (`soft_cost_limit`)."""
+
+    capped: bool = False
+
+
 def item_scorer(item: InvestigationItemSkill) -> Scorer:
     """A scorer surfacing the investigator's verdict on one investigation item."""
     # Declared categories retain zero-count grades when metrics are recomputed.
@@ -387,7 +396,10 @@ def item_scorer(item: InvestigationItemSkill) -> Scorer:
                 return Score(
                     value="NO_VERDICT",
                     explanation=_no_verdict_reason(rejected),
-                    metadata={"rejections": len(rejected)},
+                    metadata={
+                        "rejections": len(rejected),
+                        "budget_capped": state.store_as(BudgetCap).capped,
+                    },
                 )
             return Score(
                 value=verdict.grade,
@@ -401,6 +413,8 @@ def item_scorer(item: InvestigationItemSkill) -> Scorer:
                     **verdict.details,
                     "tried": verdict.tried,
                     "remarks": verdict.remarks,
+                    # a best estimate written once the investigator's own budget ran out
+                    "budget_capped": state.store_as(BudgetCap).capped,
                     "debrief": {
                         key: [e.model_dump() for e in entries]
                         for key, entries in state.store_as(Verdicts).debrief.items()

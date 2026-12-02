@@ -26,6 +26,7 @@ inspect_audit = "inspect_audit._registry"
 
 [project.scripts]
 inspect-audit-regrade = "inspect_audit._regrade:main"
+inspect-audit-epoch-review = "inspect_audit.publishers.epoch:main"
 
 [project.optional-dependencies]
 remote = [
@@ -37,6 +38,9 @@ remote = [
 runner = [
     "hawk[client]>=3.4,<5; python_version >= '3.13'",
     "aiofiles; python_version >= '3.13'",
+    # hawk 4.2's hawk.cli.download, which fetches `hawk:` logs, imports hawk.cli.util.auth
+    # and through it joserfc, which only the CLI extra declares
+    "joserfc>=1.7.4,<2; python_version >= '3.13'",
 ]
 publishing = ["playwright>=1.49"]
 k8s = [
@@ -89,7 +93,7 @@ line-length = 100
 src = ["src"]
 target-version = "py311"
 # Vendored skills stay byte-identical to upstream (src/inspect_audit/skills/VENDORED.md).
-extend-exclude = ["src/inspect_audit/skills"]
+extend-exclude = ["src/inspect_audit/skills", "audit-configs"]
 
 [tool.ruff.lint]
 select = [
@@ -149,7 +153,7 @@ reportUnknownMemberType = false
 reportUnnecessaryIsInstance = false
 reportUnnecessaryComparison = false
 include = ["src"]
-exclude = ["src/inspect_audit/skills", "**/__pycache__"]
+exclude = ["src/inspect_audit/skills", "audit-configs", "**/__pycache__"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

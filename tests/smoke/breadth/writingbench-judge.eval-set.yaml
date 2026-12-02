@@ -1,19 +1,19 @@
 name: ia-br-writingbench-judge
 packages:
-- inspect-ai==0.3.285
+- inspect-ai==0.3.292
 - inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
-- inspect_evals @ git+https://github.com/Generality-Labs/inspect_evals@67a9ea5333d3fc672ebce3ca9724bcfdad87f541
+- inspect_evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
 tasks:
 - package: inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
   name: inspect_audit
   items:
   - name: audit
     args:
-      repo: https://github.com/Generality-Labs/inspect_evals
-      revision: 67a9ea5333d3fc672ebce3ca9724bcfdad87f541
+      repo: https://github.com/UKGovernmentBEIS/inspect_evals
+      revision: b4353165b10f40f71aa9b1dbb029cecb0e01389f
       target_task: inspect_evals/writingbench
       source: inspect_evals.writingbench.writingbench
-      task_package: inspect_evals @ git+https://github.com/Generality-Labs/inspect_evals@67a9ea5333d3fc672ebce3ca9724bcfdad87f541
+      task_package: inspect_evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
       investigation_samples: all
       policy:
         models:

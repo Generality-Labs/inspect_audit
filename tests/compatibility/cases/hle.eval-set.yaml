@@ -1,8 +1,8 @@
 name: ia-api-free-hle-20261021
 packages:
-- inspect-ai==0.3.285
+- inspect-ai==0.3.292
 - inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
-- inspect-evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@49738b6412cf3215db7c9d3d4838fc58b6f422a2
+- inspect-evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
 tasks:
 - package: git+https://github.com/Generality-Labs/inspect_audit@SELF#subdirectory=tests/compatibility
   name: ia_compatibility
@@ -11,22 +11,26 @@ tasks:
     args:
       spec:
         repo: https://github.com/UKGovernmentBEIS/inspect_evals
-        revision: 49738b6412cf3215db7c9d3d4838fc58b6f422a2
+        revision: b4353165b10f40f71aa9b1dbb029cecb0e01389f
         task: inspect_evals/hle
         source: inspect_evals.hle.hle
         paths:
         - src/inspect_evals/hle
-        package: inspect-evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@49738b6412cf3215db7c9d3d4838fc58b6f422a2
+        package: inspect-evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
         task_args:
           include_multi_modal: false
           category: Physics
           subject: null
-          judge_prompt: original
-          max_grader_attempts: 1
           only_hle_verified_gold: false
           rolling: false
-          graders:
-          - grader
+          # CAIS's original JSON judge, one grader, one attempt
+          scorer:
+            scorer: inspect_evals/hle/json_judge
+            graders:
+            - grader
+            args:
+              prompt: json_judge
+              max_grader_attempts: 1
         samples:
         - hle_b16eb337
         - hle_76827256

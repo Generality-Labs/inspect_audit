@@ -375,6 +375,8 @@ def investigation_task(
         "config": GenerateConfig(),
         "model_roles": configured_roles or None,
         "epochs": 1,
+        # their concurrency cap would throttle the investigators; the audit sets its own
+        "max_samples": None,
         "approval": None,
         "checkpoint": None,
         "early_stopping": None,

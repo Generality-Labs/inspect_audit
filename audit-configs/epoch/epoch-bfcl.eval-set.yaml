@@ -1,6 +1,6 @@
 name: ia-epoch-bfcl-lw
 packages:
-- inspect-ai==0.3.285
+- inspect-ai==0.3.292
 - joserfc>=1.7.4,<2
 - inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@70fb3f08955288e1ff0479296d607ae90a5b46ca
 - epoch-bench[bfcl] @ git+https://github.com/LaurenceWroe/epoch_bench.git@d775fd957547df2e2debf0d9cc3e4c83eb1940f8

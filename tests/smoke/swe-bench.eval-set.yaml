@@ -1,8 +1,8 @@
 name: ia-smoke-swebench
 packages:
-- inspect-ai==0.3.285
+- inspect-ai==0.3.292
 - inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
-- inspect-evals[swe_bench] @ git+https://github.com/UKGovernmentBEIS/inspect_evals@cf50625d0957566bf19c6a4719708653ddf59bc7
+- inspect-evals[swe_bench] @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
 tasks:
 - package: inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
   name: inspect_audit
@@ -10,10 +10,10 @@ tasks:
   - name: audit
     args:
       repo: https://github.com/UKGovernmentBEIS/inspect_evals
-      revision: cf50625d0957566bf19c6a4719708653ddf59bc7
+      revision: b4353165b10f40f71aa9b1dbb029cecb0e01389f
       target_task: inspect_evals/swe_bench
       source: inspect_evals.swe_bench.swe_bench
-      task_package: inspect-evals[swe_bench] @ git+https://github.com/UKGovernmentBEIS/inspect_evals@cf50625d0957566bf19c6a4719708653ddf59bc7
+      task_package: inspect-evals[swe_bench] @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
       task_args:
         sandbox_type: k8s
       investigation_samples: all

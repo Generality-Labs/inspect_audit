@@ -13,7 +13,7 @@ authors = [{ name = "James Mann", email = "james.mann@generality.org" }]
 # .python-version pins 3.13 so local and CI environments get Hawk.
 requires-python = ">=3.11"
 dependencies = [
-    "inspect-ai==0.3.285",
+    "inspect-ai==0.3.292",
     "pillow>=10.0",
     "openai>=1.0",
     # k8s_sandbox passes newline-terminated Helm output to Version.parse;
@@ -51,7 +51,7 @@ k8s = [
 # What the boxes' agents work with, pinned in uv.lock like everything else; the `images`
 # workflow exports each group with hashes when it builds that box
 investigator-box = [
-    "inspect-ai==0.3.285",
+    "inspect-ai==0.3.292",
     "pandas",
     "pyarrow",
     "pillow",
@@ -59,7 +59,7 @@ investigator-box = [
     "sympy",
 ]
 auditor-box = [
-    "inspect-ai==0.3.285",
+    "inspect-ai==0.3.292",
     "pandas",
     "pyarrow",
     "matplotlib",
@@ -163,4 +163,4 @@ markers = ["latex: needs TeX and the private pinned audit template", "docker: ne
 addopts = "-rA --durations=10 --color=yes --cov=src --cov-report=term-missing -m 'not docker and not latex and not publishing and not hawk and not sweep'"
 
 [tool.uv.sources]
-inspect-evals = { git = "https://github.com/Generality-Labs/inspect_evals", rev = "67a9ea5333d3fc672ebce3ca9724bcfdad87f541" }
+inspect-evals = { git = "https://github.com/UKGovernmentBEIS/inspect_evals", rev = "b4353165b10f40f71aa9b1dbb029cecb0e01389f" }

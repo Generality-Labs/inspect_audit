@@ -1,8 +1,8 @@
 name: ia-api-free-simpleqa-verified-20261022
 packages:
-- inspect-ai==0.3.285
+- inspect-ai==0.3.292
 - inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
-- inspect-evals @ git+https://github.com/xantheocracy/inspect_evals@369d6ae1de4a7870b4c4119d12bd49a6e484ed64
+- inspect-evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
 tasks:
 - package: git+https://github.com/Generality-Labs/inspect_audit@SELF#subdirectory=tests/compatibility
   name: ia_compatibility
@@ -17,7 +17,7 @@ tasks:
         source: inspect_evals.simpleqa.simpleqa
         logs: []
         judges: {}
-        package: inspect-evals @ git+https://github.com/xantheocracy/inspect_evals@369d6ae1de4a7870b4c4119d12bd49a6e484ed64
+        package: inspect-evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
         investigator_image: ghcr.io/generality-labs/inspect-audit-auditor@sha256:63665b4948b4adfe9767079ceb9a5d70fe39c0f56518e700a55b0313fa1e52aa
         selection: First sample of the explicitly declared Verified task, no historical
           logs.

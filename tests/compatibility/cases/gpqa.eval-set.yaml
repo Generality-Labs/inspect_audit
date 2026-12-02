@@ -1,8 +1,8 @@
 name: ia-api-free-gpqa-20261021
 packages:
-- inspect-ai==0.3.285
+- inspect-ai==0.3.292
 - inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
-- inspect-evals @ git+https://github.com/Generality-Labs/inspect_evals@32b79a244f17ecf54fa1186d30f33dc10143c10f
+- inspect-evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
 tasks:
 - package: git+https://github.com/Generality-Labs/inspect_audit@SELF#subdirectory=tests/compatibility
   name: ia_compatibility
@@ -10,16 +10,15 @@ tasks:
   - name: probe
     args:
       spec:
-        repo: https://github.com/Generality-Labs/inspect_evals
-        revision: 32b79a244f17ecf54fa1186d30f33dc10143c10f
+        repo: https://github.com/UKGovernmentBEIS/inspect_evals
+        revision: b4353165b10f40f71aa9b1dbb029cecb0e01389f
         task: inspect_evals/gpqa_diamond
         source: inspect_evals.gpqa.gpqa
         paths:
         - src/inspect_evals/gpqa
-        package: inspect-evals @ git+https://github.com/Generality-Labs/inspect_evals@32b79a244f17ecf54fa1186d30f33dc10143c10f
+        package: inspect-evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@b4353165b10f40f71aa9b1dbb029cecb0e01389f
         task_args:
           cot: true
-          epochs: 4
           high_level_domain: null
           subdomain: null
         samples:

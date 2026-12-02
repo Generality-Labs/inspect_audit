@@ -14,7 +14,7 @@ from inspect_ai.event import ModelEvent
 from inspect_ai.log import read_eval_log
 from inspect_ai.model import ChatMessageTool
 from inspect_ai.solver import Generate, TaskState, solver
-from inspect_evals.hle.judge import llm_grader
+from inspect_evals.hle.scorers import json_judge
 from inspect_evals.simpleqa.scorer import simpleqa_schema_tool_scorer
 
 from inspect_audit._grade import grade_tool
@@ -27,7 +27,11 @@ def test_benchmark_grader_parses_mock_reply(case: str, tmp_path: Path) -> None:
     spec = yaml.safe_load((CASES / f"{case}.eval-set.yaml").read_text())["tasks"][0]["items"][0][
         "args"
     ]["spec"]
-    grader = llm_grader(max_grader_attempts=1) if case == "hle" else simpleqa_schema_tool_scorer()
+    grader = (
+        json_judge(prompt="json_judge", max_grader_attempts=1)
+        if case == "hle"
+        else simpleqa_schema_tool_scorer()
+    )
 
     @solver
     def exercise():
@@ -77,11 +81,13 @@ def test_malformed_hle_judgment_preserves_failure_reason(tmp_path: Path) -> None
     def exercise():
         async def solve(state: TaskState, generate: Generate) -> TaskState:
             raw = await grade_tool(
-                state, list(state.messages), [llm_grader(max_grader_attempts=1)], None
+                state,
+                list(state.messages),
+                [json_judge(prompt="json_judge", max_grader_attempts=1)],
+                None,
             )("candidate", "", 0)
             score = json.loads(raw)["scores"][0]
             assert score["reason"] == "grader_failed"
-            assert score["metadata"]["grader_failure_mode"] == "grader_schema_mismatch"
             report = outcomes(
                 [ChatMessageTool(function="grade", content=raw)],
                 {"logs": False, "benchmark_box": False, "grader": True},

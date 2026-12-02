@@ -109,7 +109,6 @@ tasks:
             temperature: 0
             max_tokens: 32768
       runs: hawk
-      hawk_api_url: https://api.hawk.hawk.generalitylabs.ai
       credential_mode: user
       box: k8s
       overview: "Humanity's Last Exam (HLE, Center for AI Safety and Scale AI) is 2,500

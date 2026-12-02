@@ -88,7 +88,6 @@ tasks:
           budget_usd: 100.0
           investigator_budget_usd: 4.0
       runs: hawk
-      hawk_api_url: https://api.hawk.hawk.generalitylabs.ai
       credential_mode: user
       box: k8s
       overview: "The Berkeley Function Calling Leaderboard (BFCL) v4 tests whether a model

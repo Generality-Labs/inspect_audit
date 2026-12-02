@@ -23,6 +23,5 @@ max_retries: 2
 cost_limit: 0.1
 epochs: 1
 retry_attempts: 0
-runner:
-  environment:
-    HAWK_API_URL: https://api.hawk.hawk.generalitylabs.ai
+# Launch with --secret HAWK_API_URL: Hawk does not tell a runner where its own API is,
+# and the audit needs it to launch jobs and fetch hawk: logs.

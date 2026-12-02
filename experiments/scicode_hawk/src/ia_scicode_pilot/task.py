@@ -54,7 +54,7 @@ def audit(investigation_package: str) -> Task:
         box="k8s",
         runs="hawk",
         credential_mode="user",
-        hawk_api_url="https://api.hawk.hawk.generalitylabs.ai",
+        hawk_api_url=os.environ["HAWK_API_URL"],
         investigator_image=INVESTIGATOR_IMAGE,
         auditor_image=AUDITOR_IMAGE,
         artifact_dir=(

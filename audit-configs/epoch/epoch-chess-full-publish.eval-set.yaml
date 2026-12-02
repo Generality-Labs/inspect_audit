@@ -36,8 +36,5 @@ models:
   - name: openai/openrouter/openai/gpt-6.2-sol
 message_limit: 300
 retry_attempts: 0
-# a publish task given a hawk: bundle fetches it through Hawk's API when it loads, and
-# Hawk does not tell a runner where its own API is
-runner:
-  environment:
-    HAWK_API_URL: https://api.hawk.hawk.generalitylabs.ai
+# Launch with --secret HAWK_API_URL: Hawk does not tell a runner where its own API is,
+# and the audit needs it to launch jobs and fetch hawk: logs.

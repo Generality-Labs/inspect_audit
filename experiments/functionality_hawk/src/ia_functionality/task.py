@@ -99,7 +99,7 @@ def audit(
         credential_mode="user",
         child_secrets=spec.get("child_secrets", []),
         benchmark_environment=spec.get("environment", {}),
-        hawk_api_url="https://api.hawk.hawk.generalitylabs.ai",
+        hawk_api_url=os.environ["HAWK_API_URL"],
         investigator_image=INVESTIGATOR_IMAGE,
         auditor_image=AUDITOR_IMAGE,
         artifact_dir=f"s3://arcadia-impact-generality-inspect/evals/{os.environ['HAWK_JOB_ID']}/artifacts",

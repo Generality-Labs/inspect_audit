@@ -49,6 +49,9 @@ def materialize(config: dict[str, Any], revision: str) -> dict[str, Any]:
     # investigation jobs declare theirs (dispatch.hawk.hawk_config)
     if sources:
         config["transcripts"] = {"sources": [{"eval_set_id": s} for s in dict.fromkeys(sources)]}
+    # Hawk does not tell a runner where its own API is; a probe fetching hawk: logs needs it
+    if api := os.environ.get("HAWK_API_URL"):
+        config.setdefault("runner", {}).setdefault("environment", {})["HAWK_API_URL"] = api
     return config
 
 
@@ -322,5 +325,5 @@ if __name__ == "__main__":
         action="store_true",
         help="With --resume, retry cases that failed before receiving a job ID",
     )
-    parser.add_argument("--viewer", default="https://viewer.hawk.hawk.generalitylabs.ai")
+    parser.add_argument("--viewer", default=os.environ.get("HAWK_LOG_VIEWER_URL", ""))
     raise SystemExit(asyncio.run(run(parser.parse_args())))

@@ -51,6 +51,10 @@ def materialize(case: Path, revision: str) -> Path:
     routine (routine.md) ahead of the case's own notes: every smoke audit presses every
     button and reports on the tool, not the benchmark. Both are read at `revision`."""
     config = yaml.safe_load(at_revision(case, revision).replace("@SELF", f"@{revision}"))
+    if not API:
+        raise SystemExit("set HAWK_API_URL to the Hawk API these cases run on")
+    # Hawk does not tell a runner where its own API is; the audit needs it to launch jobs
+    config.setdefault("runner", {}).setdefault("environment", {})["HAWK_API_URL"] = API
     if os.environ.get("IA_SMOKE_KEEP_PODS"):
         # keep the runner and sandboxes for debugging; `hawk delete` afterwards
         config.setdefault("runner", {})["cleanup"] = False
@@ -63,7 +67,8 @@ def materialize(case: Path, revision: str) -> Path:
     return out
 
 
-API = "https://api.hawk.hawk.generalitylabs.ai"
+# Hawk's API, from the environment like every hawk command: never written into a config
+API = os.environ.get("HAWK_API_URL", "")
 # one token refresh at a time: the cases run concurrently, and concurrent refreshes race
 # on the keyring records
 _AUTH = asyncio.Lock()

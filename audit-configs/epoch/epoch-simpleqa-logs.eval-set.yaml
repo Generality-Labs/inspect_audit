@@ -1,6 +1,6 @@
 name: ia-smoke-epoch-sqav-logs
 packages:
-- inspect-ai==0.3.285
+- inspect-ai==0.3.292
 - inspect-audit[runner,k8s] @ git+https://github.com/Generality-Labs/inspect_audit@SELF
 - epoch-bench[simpleqa] @ git+https://github.com/LaurenceWroe/epoch_bench.git@03e832812e00799fed2644e55f87c0bb2f16e2d2
 tasks:

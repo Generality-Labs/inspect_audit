@@ -1642,7 +1642,7 @@ wheels = [
 
 [[package]]
 name = "inspect-ai"
-version = "0.3.285"
+version = "0.3.292"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "agent-client-protocol" },
@@ -1689,9 +1689,9 @@ dependencies = [
     { name = "zipp" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c0/e0/595bf39b253826aaa8fd886e44ca41fc5fc9730e20aad044b8d5f927d32d/inspect_ai-0.3.285.tar.gz", hash = "sha256:78b927ddb6bf959f00cb9baffc5081eb4872067961000463696a92134c8d2025", size = 36578076, upload-time = "2026-10-25T14:29:12.556Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6e/b8/c6aa885727a59b81cb622a5decab2dd8f322c36637cc247b93cc80e93700/inspect_ai-0.3.292.tar.gz", hash = "sha256:7018003b842dfc15dff0fad5c0da1a5423575e016e3270aa307921ca559de25d", size = 8038052, upload-time = "2026-11-23T17:59:47.057Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b7/1f/ee409d639d66453f864c719c3d0d544cd234b3b2a0deef730c4cd4d55c32/inspect_ai-0.3.285-py3-none-any.whl", hash = "sha256:4658e36773e9d78116a69a3eb066f47698aa7ea9fc1c0146927a86f02b455aa6", size = 35251997, upload-time = "2026-10-25T14:29:08.272Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/6c/90ce10511dc40dfa997cfd90b0443a7d6b19f710fab0cfaf23773bc0309e/inspect_ai-0.3.292-py3-none-any.whl", hash = "sha256:65f33bf73612367a547c87ae5b96f81318e72dd9efdcd92c8e0e95aa3525e2d7", size = 35899179, upload-time = "2026-11-23T17:59:44.273Z" },
 ]
 
 [[package]]
@@ -1762,7 +1762,7 @@ requires-dist = [
     { name = "aiofiles", marker = "python_full_version >= '3.13' and extra == 'runner'" },
     { name = "hawk", extras = ["cli"], marker = "python_full_version >= '3.13' and extra == 'remote'", specifier = ">=3.4,<5" },
     { name = "hawk", extras = ["client"], marker = "python_full_version >= '3.13' and extra == 'runner'", specifier = ">=3.4,<5" },
-    { name = "inspect-ai", specifier = "==0.3.285" },
+    { name = "inspect-ai", specifier = "==0.3.292" },
     { name = "inspect-k8s-sandbox", marker = "extra == 'k8s'", specifier = ">=0.13" },
     { name = "joserfc", marker = "python_full_version >= '3.13' and extra == 'runner'", specifier = ">=1.7.4,<2" },
     { name = "openai", specifier = ">=1.0" },
@@ -1774,7 +1774,7 @@ provides-extras = ["k8s", "publishing", "remote", "runner"]
 
 [package.metadata.requires-dev]
 auditor-box = [
-    { name = "inspect-ai", specifier = "==0.3.285" },
+    { name = "inspect-ai", specifier = "==0.3.292" },
     { name = "matplotlib" },
     { name = "pandas" },
     { name = "pyarrow" },
@@ -1797,7 +1797,7 @@ dev = [
     { name = "types-pyyaml", specifier = ">=6.0.12.20260906" },
 ]
 investigator-box = [
-    { name = "inspect-ai", specifier = "==0.3.285" },
+    { name = "inspect-ai", specifier = "==0.3.292" },
     { name = "pandas" },
     { name = "pillow" },
     { name = "pyarrow" },
@@ -1828,17 +1828,18 @@ dependencies = [
 
 [[package]]
 name = "inspect-k8s-sandbox"
-version = "0.13.0"
+version = "0.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "inspect-ai" },
     { name = "jsonschema" },
     { name = "kubernetes" },
+    { name = "semver" },
     { name = "tenacity" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a3/a5/7876bda3b735b77ae729d2c18003dfd1d7062e162c2160c62a6a5232fed8/inspect_k8s_sandbox-0.13.0.tar.gz", hash = "sha256:bb36ba65a8877f4735fe44878ae30194119bc4c87e13304ae2bdefaea2abdcf4", size = 1362129, upload-time = "2026-08-12T11:06:43.494Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/83/c177b681ea88b29bc1cae6b8f263985afa23543ea8a6a3ddba7c02cdbb51/inspect_k8s_sandbox-0.14.0.tar.gz", hash = "sha256:3edf651c0e0a7014dc6290e4c4632c2d6a1a3ced64f864ddb33a9d94f96d740c", size = 1394442, upload-time = "2026-10-09T13:41:29.694Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/22/23/035757c056119524181bff351f0950a342b70f00fe8f29f1af5a8d60e132/inspect_k8s_sandbox-0.13.0-py3-none-any.whl", hash = "sha256:c1efdb6e5d809fe7c13b855d5155ba123da16d83d64d015b4e89827cba89b7cb", size = 76032, upload-time = "2026-08-12T11:06:42.014Z" },
+    { url = "https://files.pythonhosted.org/packages/59/8c/5476433b6ab3096bb26bd373b57d6d239fa03763e02dc7419027a6515afc/inspect_k8s_sandbox-0.14.0-py3-none-any.whl", hash = "sha256:70bc8de299685e629e6856ea3697bba48112cce15d100d0e114345ac0d39842c", size = 87210, upload-time = "2026-10-09T13:41:27.919Z" },
 ]
 
 [[package]]

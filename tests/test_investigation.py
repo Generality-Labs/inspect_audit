@@ -370,6 +370,7 @@ def test_every_task_setting_is_either_overridden_or_kept_on_purpose(tmp_path: Pa
             "config",
             "model_roles",
             "epochs",
+            "max_samples",
             "approval",
             "checkpoint",
             "early_stopping",

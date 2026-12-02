@@ -735,6 +735,8 @@ def test_the_auditor_launches_a_regrade_as_its_judge(
     name, args, models = _submitted(hawk)
     assert name == "regrade" and models == ["openai/judge"]
     assert args["judge"] == {"grader": "openai/judge"} and args["epochs"] == 3
+    # Hawk's own epochs setting wins over the task's: without it a 3-epoch rescore ran once
+    assert hawk.jobs[list(hawk.jobs)[-1]].config["epochs"] == 3
     assert args["logs"] == ["hawk:supplied-logs"]
     assert set(pyinspect.signature(_registry.regrade).parameters) >= REGRADE_ARGS
     # no per-item cap and no prices: the audit prices its jobs itself (FRICTION 100)

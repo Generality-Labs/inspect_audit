@@ -13,13 +13,13 @@ from logging import getLogger
 from typing import Any
 
 import anyio.to_thread
-from inspect_ai.agent import AgentSubmit, as_solver, react
+from inspect_ai.agent import Agent, AgentState, AgentSubmit, as_solver, react, run
 from inspect_ai.dataset import Sample
 from inspect_ai.model import ChatMessage, ChatMessageUser, ContentImage, Model
 from inspect_ai.scorer import Scorer
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import Tool, ToolDef, WebSearchProviders, bash, skill, web_search
-from inspect_ai.util import sandbox, store_as
+from inspect_ai.util import cost_limit, sandbox, store_as
 
 from . import prompts
 from ._compose import INVESTIGATOR
@@ -27,12 +27,14 @@ from ._grade import grade_tool
 from ._image import view_image
 from ._logs import LogIndex, sliced_logs
 from ._reset import reset_tool
+from ._search import tavily_results
 from ._source import SourceCopy
 from ._verdicts import (
     LOG_SKILLS,
     SKILLS,
     SUPPORT_SKILLS,
     AssessmentUnits,
+    BudgetCap,
     InvestigationItemSkill,
     record_verdict,
     submit_investigation,
@@ -133,12 +135,18 @@ def investigator(
     search: WebSearchProviders | None = None,
     model: Model | None = None,
     install: Sequence[str] = (),
+    soft_cost_limit: float | None = None,
 ) -> Solver:
     """Investigate the sample this solver runs in, in place of the benchmark's solver.
 
     `install` are the pip specs its job installed the benchmark with: the same go into
     the investigator's own box, so it can import and run the benchmark's code there
     (FRICTION 74), with the outcome in /audit/benchmark-install.json.
+
+    `soft_cost_limit` is this investigator's own budget in dollars: when it is spent the
+    investigator is stopped and asked for its best estimate on every check, with a
+    further `BUDGET_GRACE` of it to write them; the sample's scores then carry
+    `budget_capped`. Its models must be priced in this process (`register_prices`).
     """
     granted = {name for check in checks for name in check.tools}
     skill_dirs = [
@@ -150,6 +158,19 @@ def investigator(
     named = "\n".join(f"- `{c.name}`: {c.description}" for c in checks)
     system = prompts.INVESTIGATOR.format(
         items=named,
+        logs=(
+            "The recorded attempts at this item are in /audit/logs/, one Inspect log per "
+            "recorded run (`.eval`, or `.json` for a run logged as JSON), holding the run's "
+            "header and only this item's samples, exactly as recorded. Read them with "
+            "Inspect's log API (the reading-logs skill): `read_eval_log_sample_summaries` "
+            "to list them, `read_eval_log_sample(path, id=..., epoch=..., "
+            "resolve_attachments=True)` for a whole transcript. "
+            if index is not None
+            else "No recorded attempts were supplied for this item, by design: there is no "
+            "/audit/logs, and nothing about how models fared on it is available. Judge the "
+            "item as written, from the benchmark's code and the item's own references, "
+            "and do not spend effort looking for logs. "
+        ),
         confidential=prompts.INVESTIGATION_CONFIDENTIAL.format(root=INVESTIGATION_ROOT)
         if confidential
         else "",
@@ -183,7 +204,8 @@ def investigator(
                 logger.warning(f"could not stage the paper {paper}: {ex}")
         if index is not None:
             # this sample's recorded attempts, as ordinary .eval files the investigator
-            # reads with Inspect's log API (see the reading-logs skill)
+            # reads with Inspect's log API (see the reading-logs skill); its entries are
+            # copied from the declared logs by range, never the whole logs
             # off the event loop: the sync log readers re-enter a running loop
             sliced = await anyio.to_thread.run_sync(sliced_logs, index, sample_id)
             for name, data in sliced.items():
@@ -201,7 +223,12 @@ def investigator(
             view_image(INVESTIGATOR),
         ]
         if search is not None:
-            tools.append(web_search(providers=search))
+            # Tavily through Inspect shows only Tavily's own answer; list the results instead
+            tools.append(
+                tavily_results()
+                if set(search) == {"tavily"} and search.get("tavily")
+                else web_search(providers=search)
+            )
         if their_scorers:
             tools.append(grade_tool(state, their_messages, their_scorers, index))
         if benchmark_box:
@@ -227,7 +254,59 @@ def investigator(
             ),
         )
         prompt = ITEM_PROMPT if benchmark_box else ITEM_PROMPT + NO_BOX
-        state.messages = [ChatMessageUser(content=prompt)]
-        return await as_solver(agent)(state, generate)
+        if soft_cost_limit is None:
+            state.messages = [ChatMessageUser(content=prompt)]
+            return await as_solver(agent)(state, generate)
+        prompt += BUDGET_NOTE.format(budget=soft_cost_limit)
+        wrap_up = react(
+            name="investigator",
+            description="Records best-estimate verdicts once the budget is spent.",
+            prompt=None,  # the conversation already carries the investigator's prompt
+            tools=[record_verdict(checks)],
+            model=model,
+            submit=AgentSubmit(
+                tool=submit_investigation(checks), name="submit", keep_in_messages=True
+            ),
+        )
+        result = await within_budget(
+            agent, wrap_up, [ChatMessageUser(content=prompt)], soft_cost_limit
+        )
+        state.messages = result.messages
+        state.output = result.output
+        return state
 
     return solve
+
+
+# What the investigator may spend writing its best estimates, as a share of its budget.
+BUDGET_GRACE = 0.25
+
+BUDGET_NOTE = (
+    "\n\nYour budget for this item is ${budget:.2f}. If you reach it you will be stopped "
+    "and asked for your best estimate on every check, so record verdicts as you go."
+)
+
+BUDGET_REACHED = (
+    "You have reached your ${budget:.2f} budget for this item: stop investigating. For "
+    "every check, record your best-estimate verdict now with `record_verdict`, from the "
+    "evidence you already have, and say in its explanation that the budget ended the "
+    "investigation and what you would have checked next. Do not run new tools other than "
+    "`record_verdict`; then call `submit`."
+)
+
+
+async def within_budget(
+    agent: Agent, wrap_up: Agent, messages: list[ChatMessage], budget: float
+) -> AgentState:
+    """Run `agent` under a `budget` in dollars; past it, `wrap_up` writes best estimates.
+
+    Only a cost limit of ours is caught here: the sample's own limits still end it.
+    """
+    state, exceeded = await run(agent, messages, limits=[cost_limit(budget)])
+    if exceeded is None:
+        return state
+    store_as(BudgetCap).capped = True
+    logger.info(f"investigator reached its ${budget:.2f} budget; asking for best estimates")
+    state.messages.append(ChatMessageUser(content=BUDGET_REACHED.format(budget=budget)))
+    final, _ = await run(wrap_up, state, limits=[cost_limit(budget * BUDGET_GRACE)])
+    return final

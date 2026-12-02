@@ -13,9 +13,10 @@ from inspect_ai.util import sandbox, subprocess
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from .._findings import Findings, encoded, read_bundle
-from .._framework import REGISTRY
+from .._framework import REGISTRY, stage_framework
+from .._framework import SKILL as FRAMEWORK_SKILL
 from .._publishing import Publisher
-from .._verdicts import Evidence
+from ._excerpt import MARKER, Excerpt, Quote, plain, resolve_all, viewer_base
 from ._render import box_has, render_in_box, reported, tree
 from ._template import template
 
@@ -39,6 +40,8 @@ class Prose(BaseModel):
     datasheet: str = ""
     setup: str = ""
     dimensions: dict[str, str] = Field(default_factory=dict)
+    # verbatim evidence, declared by where it is and placed with {{excerpt:<id>}}
+    excerpts: list[Excerpt] = Field(default_factory=list)
 
 
 # What pdfLaTeX with T1 fonts (the template's default engine) can set from UTF-8: Latin
@@ -49,6 +52,7 @@ _SETTABLE = {
     *(chr(c) for c in range(0x20, 0x7F)),
     *(chr(c) for c in range(0xA0, 0x180)),
     *"\n\t\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026\u20ac\u2032\u2033",
+    *"\u2190\u2192\u2194\u2212\u2248\u2260\u2264\u2265",
 }
 
 
@@ -56,20 +60,35 @@ def _settable(text: str) -> str:
     return "".join(c if c in _SETTABLE else "?" for c in text)
 
 
+_TEX = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+    "<": r"\textless{}",
+    ">": r"\textgreater{}",
+    "|": r"\textbar{}",
+    # comparisons and arrows the findings use ("\u226599%"), set rather than shown as "?"
+    "\u2190": r"\ensuremath{\leftarrow}",
+    "\u2192": r"\ensuremath{\rightarrow}",
+    "\u2194": r"\ensuremath{\leftrightarrow}",
+    "\u2212": r"\ensuremath{-}",
+    "\u2248": r"\ensuremath{\approx}",
+    "\u2260": r"\ensuremath{\neq}",
+    "\u2264": r"\ensuremath{\leq}",
+    "\u2265": r"\ensuremath{\geq}",
+}
+
+
 def tex(value: object) -> str:
     value = _settable(str(value))
-    substitutions = {
-        "\\": r"\textbackslash{}",
-        "&": r"\&",
-        "%": r"\%",
-        "$": r"\$",
-        "#": r"\#",
-        "_": r"\_",
-        "{": r"\{",
-        "}": r"\}",
-        "~": r"\textasciitilde{}",
-        "^": r"\textasciicircum{}",
-    }
+    substitutions = _TEX
 
     def word(w: str) -> str:
         # names, paths and hashes have no hyphenation points: they may break after a
@@ -79,6 +98,20 @@ def tex(value: object) -> str:
         return "".join(substitutions.get(c, c) + (r"\allowbreak{}" if c in "/_" else "") for c in w)
 
     return "".join(word(w) for w in re.split(r"(\s+)", str(value))).replace("\n\n", "\\par ")
+
+
+# inspect_audit's layout over the pinned template, loaded after auditframework
+STYLE = Path(__file__).with_name("inspectaudit.sty")
+
+# assessment colours, as the template's \assess macros use them
+COLOURS = {
+    "Critical": "ratingDarkRed",
+    "Major": "ratingRed",
+    "Minor": "ratingAmber",
+    "None": "ratingGreen",
+    "Not applicable": "ratingGrey",
+    "Not assessed": "ratingSlate",
+}
 
 
 RULE = (
@@ -115,11 +148,176 @@ def validate(findings: Findings) -> None:
             )
 
 
+# what pdfLaTeX's T1 typewriter font would otherwise set as ligatures or curly quotes
+_CODE = {
+    "'": r"\textquotesingle{}",
+    "`": r"\textasciigrave{}",
+    '"': r"\textquotedbl{}",
+    "-": "-{}",
+    ",": ",{}",
+    " ": "\\ ",
+}
+
+
+def code(line: str) -> str:
+    """One recorded line in the typewriter font: every space kept, long runs breakable."""
+    line = line.rstrip()
+    escaped = []
+    for word in re.split(r"( +)", _settable(line)):
+        if word.startswith(" "):
+            escaped.append("\\ " * len(word))
+            continue
+        long = len(word) > 30
+        escaped.append(
+            "".join(
+                (_CODE.get(c) or _TEX.get(c, c)) + (r"\allowbreak{}" if long or c in "/_" else "")
+                for c in word
+            )
+        )
+    return "".join(escaped)
+
+
+def _code_line(line: str) -> str:
+    # a line too long for the box continues under its own indentation, a little further in
+    indent = len(line) - len(line.lstrip(" "))
+    return r"\iaxline{" + str(indent) + "}{" + code(line) + "}"
+
+
+# a line of prose that starts a list item, a heading or a quotation keeps its own line
+_ITEM = re.compile(r"^\s*(?:[-*+\u2022]\s|\d{1,3}[.)]\s|#{1,6}\s|>\s?)")
+_INLINE_CODE = re.compile(r"`([^`\n]+)`")
+
+
+def _prose_line(line: str) -> str:
+    """Prose in the text font, with `inline code` set as code."""
+    parts = _INLINE_CODE.split(line)
+    return "".join(
+        tex(part) if i % 2 == 0 else r"\iatt{" + code(part) + "}" for i, part in enumerate(parts)
+    )
+
+
+def prose(lines: list[str]) -> str:
+    """Recorded prose, set as a reader reads it.
+
+    Lines wrapped by the source join into paragraphs; a blank line ends one, and a list
+    item or heading starts its own line. A fenced block (```) is kept line for line.
+    """
+    out: list[str] = []
+    paragraph: list[str] = []
+    fenced = False
+
+    def flush() -> None:
+        if paragraph:
+            out.append(r"\iaqpar{" + " ".join(paragraph) + "}")
+            paragraph.clear()
+
+    for line in lines:
+        if line.strip().startswith("```"):
+            flush()
+            fenced = not fenced
+            continue
+        if fenced:
+            out.append(_code_line(line).replace(r"\iaxline", r"\iaqcode", 1))
+        elif not line.strip():
+            flush()
+        else:
+            if _ITEM.match(line):
+                flush()
+            paragraph.append(_prose_line(line.strip()))
+    flush()
+    return "".join(out)
+
+
+def _href(url: str, label: str) -> str:
+    """A link inside a macro's argument: its URL's own # and % escaped for hyperref."""
+    url = url.replace("~", "%7E").replace("%", r"\%").replace("#", r"\#")
+    return r"\href{" + url + "}{" + label + "}"
+
+
+def excerpt_box(quote: Quote) -> str:
+    """A quotation: its caption (the link to its sample), then its lines.
+
+    Prose is set as a block quotation in the text font; recorded output as recorded.
+    """
+    caption = tex(quote.caption)
+    if quote.link:
+        caption = _href(quote.link, caption)
+    if quote.kind == "text":
+        body, environment = prose(quote.lines), "iaquote"
+    else:
+        body, environment = "".join(_code_line(line) for line in quote.lines), "iaexcerpt"
+    if quote.elided:
+        body += r"\iaxelided{" + str(quote.elided) + "}"
+    return r"\begin{" + environment + "}{" + caption + "}" + body + r"\end{" + environment + "}"
+
+
+_PRODUCED = re.compile(r"^(\d+) of (\d+) logs produced by (\S+) (\S+); (.*)$")
+
+
+def _version_key(version: str) -> list[tuple[int, str]]:
+    return [(int(p), "") if p.isdigit() else (-1, p) for p in re.split(r"[.+-]", version)]
+
+
+def logs_in_words(logs: list[Any], provenance: object) -> str:
+    """The supplied logs as a reader takes them in: how many, and what recorded them.
+
+    Their addresses are in the published findings; a list of ids tells a reader nothing.
+    """
+    said = f"{len(logs)} supplied" if len(logs) != 1 else "1 supplied"
+    notes = [str(p) for p in provenance] if isinstance(provenance, list) else []
+    matched = [_PRODUCED.match(n) for n in notes]
+    if notes and all(matched):
+        found = [m for m in matched if m]
+        packages, tails = {m[3] for m in found}, {m[5] for m in found}
+        if len(packages) == 1 and len(tails) == 1:
+            package = packages.pop()
+            builds = sorted(found, key=lambda m: _version_key(m[4]))
+            counts = ", ".join(f"{m[4]} ({m[1]})" for m in builds)
+            tail = tails.pop().removeprefix(f"{package} ")
+            return f"{said}, recorded by {package} {counts}; {package} {tail}"
+    return "; ".join([said, *notes])
+
+
+# subject metadata about how the audit ran, not about the benchmark
+_INTERNAL = {"ids", "items_read"}
+
+# a full stop that does not end a sentence
+_ABBREVIATION = re.compile(r"(?:\b(?:e\.g|i\.e|vs|etc|cf|approx|incl|Fig|Sec)|\b[A-Z])\.$")
+
+
+def first_sentence(text: str) -> str:
+    """The first sentence of a frozen explanation, for a one-line table cell."""
+    text = text.strip()
+    for match in re.finditer(r"[.!?](?=\s+[A-Z0-9\"(])", text):
+        if not _ABBREVIATION.search(text[: match.end()]):
+            return text[: match.end()]
+    return text
+
+
+def affected(sample_ids: list[str], samples: int) -> str:
+    """Which samples a finding covers: named when a few, counted when many."""
+    if not sample_ids:
+        return "Benchmark-wide finding; no individual sample count claimed."
+    if len(sample_ids) > 6:
+        return f"{len(sample_ids)}/{samples}"
+    return f"{len(sample_ids)}/{samples}: " + ", ".join(sample_ids)
+
+
 def source(
-    findings: Findings, manifest: dict[str, Any], prose: Prose, upstream: Path
+    findings: Findings,
+    manifest: dict[str, Any],
+    prose: Prose,
+    upstream: Path,
+    quotes: dict[str, Quote] | None = None,
 ) -> tuple[str, str]:
-    """Generate all template structure; prose values are escaped literal text."""
+    """Generate all template structure; prose values are escaped literal text.
+
+    `quotes` are the prose's excerpts as resolved from their sources (`resolve_all`).
+    """
     validate(findings)
+    quotes = quotes or {}
+    if missing := [e.id for e in prose.excerpts if e.id not in quotes]:
+        raise ValueError(f"excerpts {', '.join(missing)} were not resolved from their sources")
     definitions = json.loads(REGISTRY.read_text())["dimensions"]
     dimensions = {k: v for k, v in definitions.items() if "." not in k}
     if unknown := sorted(set(prose.dimensions) - set(dimensions)):
@@ -144,29 +342,85 @@ def source(
             else "Not assessed in the submitted findings."
         )
 
-    def evidence(records: list[Evidence]) -> str:
-        return r"\par ".join(tex(e.observed) + " --- " + tex(e.source) for e in records)
+    # The report is read in one sitting. The auditor's evidence lists, sources and
+    # full per-criterion rationales stay in the published findings, where a reader's
+    # follow-up questions go; the PDF shows the ratings, the findings and the prose.
+    placed: list[str] = []
+
+    def text(value: str) -> str:
+        """Prose: escaped text, with each {{excerpt:<id>}} replaced by its quotation box."""
+        parts = MARKER.split(value)
+        out = [tex(parts[0])]
+        for name, after in zip(parts[1::2], parts[2::2], strict=True):
+            if name not in quotes:
+                raise ValueError(
+                    f"prose places excerpt {name}, but no excerpt with that id is declared"
+                )
+            if name in placed:
+                raise ValueError(f"excerpt {name} is placed twice; place each excerpt once")
+            placed.append(name)
+            out += [r"\par", excerpt_box(quotes[name]), tex(after.strip())]
+        return "".join(out)
 
     def field(name: str, value: object) -> str:
         return r"\dsfield{" + name + "}{" + tex(value) + "}\n"
+
+    def subject_field(name: str, value: object) -> str:
+        # unset metadata is left out, not shown as "Not recorded"; so are the audit's own
+        # flags and structured settings, which read as a wall (they are in the findings)
+        if value is None or value == "" or value == [] or value == {} or name in _INTERNAL:
+            return ""
+        if isinstance(value, dict) or (
+            isinstance(value, list) and not all(isinstance(v, str) for v in value)
+        ):
+            return ""
+        if name == "revision" and isinstance(findings.subject.get("repo"), str):
+            return ""  # the repository links to it
+        if name == "repo" and isinstance(value, str) and value.startswith("https://"):
+            revision = findings.subject.get("revision")
+            target = (
+                value.rstrip("/") + "/tree/" + str(revision)
+                if revision and "github.com/" in value
+                else value
+            )
+            label = re.sub(r"^https://(www\.)?(github\.com/)?", "", value).rstrip("/")
+            return (
+                r"\dsfield{repo}{"
+                + _href(target, tex(label))
+                + (r", at the audited commit" if revision else "")
+                + "}\n"
+            )
+        if name == "supplied_logs" and isinstance(value, list):
+            return field("logs", logs_in_words(value, findings.subject.get("logs_provenance")))
+        if name == "logs_provenance" and isinstance(findings.subject.get("supplied_logs"), list):
+            return ""  # said with the logs
+        if isinstance(value, list):
+            # a few short names on one line; anything longer is in the findings
+            if len(value) > 6 or any(len(v) >= 60 for v in value):
+                return ""
+            return field(tex(name), ", ".join(value))
+        if len(str(value)) > 200:
+            return ""
+        return field(tex(name), value)
 
     def box(title: str, content: str) -> str:
         return r"\begin{dsbox}[breakable]{" + title + "}\n" + content + "\n" + r"\end{dsbox}" + "\n"
 
     def gist(text: str) -> str:
         # the scorecard row is the template's "[one-line description]", in a box that
-        # cannot break across pages; the full explanation is in the dimension's part
-        return tex(re.split(r"(?<=\.)\s", text.strip(), maxsplit=1)[0])
+        # cannot break across pages; so is each contribution row. The full explanation
+        # is in the published findings.
+        return tex(first_sentence(text))
 
     parts = []
     for letter, definition in dimensions.items():
         contributions = " ".join(
-            r"\issue{"
+            r"\iaissue{"
             + key
             + "}{"
             + tex(definitions[key]["name"])
             + "}{"
-            + gist(rating.explanation)
+            + COLOURS[rating.label]
             + "}"
             for key, rating in ratings.items()
             if key.startswith(letter + ".") and rating.label in ("Minor", "Major", "Critical")
@@ -186,17 +440,9 @@ def source(
         box(
             "Document",
             field("Title", findings.subject.get("task", "Evaluation audit"))
-            + field("Report no.", manifest["files"]["findings.json"]["sha256"][:12]),
+            + field("Prepared by", "Automated audit"),
         ),
         box("Executive Summary", tex(findings.auditor.summary)),
-        box(
-            "Traceability",
-            field("Prepared by", "Automated audit")
-            + field("Verified by", "Not recorded")
-            + field("Approved by", "Not recorded"),
-        ),
-        box("Distribution", "Generated from immutable submitted findings."),
-        box("Revision History", "This publication preserves the submitted findings checksum."),
         r"\end{adjustwidth}\begin{maincontentstyled}",
     ]
     # Reuse the pinned Example's navigation and scorecard layout.
@@ -216,25 +462,25 @@ def source(
         "[release date, leaderboard, maintenance status]": "status",
     }
     values = {
-        placeholder: tex(findings.subject.get(key, "Not recorded"))
+        placeholder: tex(findings.subject[key])
         for placeholder, key in replacements.items()
+        if findings.subject.get(key) not in (None, "")
     }
-    values.update(
-        dict.fromkeys(
-            (
-                "[sandbox/API, dataset size, content handling]",
-                r"[cost per model/episode incl.\ judges; audit total]",
-                "[wall-clock per model/episode]",
-                r"[port location; commit \ccommitref]",
-            ),
-            "Not recorded",
-        )
+    # Fields nothing records (the Example's requirements, unset subject metadata) are
+    # left out rather than shown as "Not recorded", and a box left empty goes with them.
+    scorecard = re.sub(
+        r"(?m)^[ \t]*\\dsfield\{[^}]*\}\{\[(?!Headline)[^\n]*\]\}[ \t]*\n",
+        lambda match: match[0] if any(key in match[0] for key in values) else "",
+        scorecard,
+    )
+    scorecard = re.sub(
+        r"\\noindent\s*\\begin\{dsbox\}(\[[^\]]*\])?\{[^}]*\}\s*\\end\{dsbox\}", "", scorecard
     )
     # One pass over template placeholders: inserted findings are never reinterpreted.
     scorecard = re.sub(
-        r"\[Headline assessment:.*?\]|" + "|".join(re.escape(key) for key in values),
+        "|".join([r"\[Headline assessment:.*?\]", *(re.escape(key) for key in values)]),
         lambda match: (
-            tex(ratings["overall"].explanation) + r"\par " + evidence(ratings["overall"].evidence)
+            tex(ratings["overall"].explanation)
             if match[0].startswith("[Headline assessment:")
             else values[match[0]]
         ),
@@ -242,51 +488,33 @@ def source(
         flags=re.DOTALL,
     )
     parts.append(scorecard)
-    subject = "".join(
-        field(
-            tex(key),
-            json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value,
-        )
-        for key, value in findings.subject.items()
+    subject = "".join(subject_field(key, value) for key, value in findings.subject.items())
+    models = sorted(
+        {
+            take["model"]
+            for checks in rows.values()
+            for takes in checks.values()
+            for take in takes
+            if take.get("model")
+        }
     )
+    log_references = manifest.get("log_references", [])
     parts += [
         r"\auditpart{Eval Datasheet}{datasheet}\begin{reportpart}{Eval Datasheet}{datasheet}{sec:datasheet}\auditdestination{datasheet}",
+        box("Overview", text(prose.datasheet)) if prose.datasheet else "",
         box("Benchmark", subject),
-        box("Overview", tex(prose.datasheet)),
         r"\end{reportpart}",
         r"\auditpart{Audit Setup}{methodology}\begin{reportpart}{Audit Setup}{methodology}{sec:methodology}\auditdestination{methodology}",
-        box("Scope of Report", tex(prose.setup)),
+        box("Scope of Report", text(prose.setup)),
         box(
             "Run Setup",
             field("Samples", f"{investigated}/{samples} selected samples have investigator results")
-            + field("Jobs", len(manifest.get("jobs", []))),
+            + field("Jobs", len(manifest.get("jobs", [])))
+            + (field("Logs", f"{len(log_references)} recorded logs read") if log_references else "")
+            + (field("Investigator models", ", ".join(models)) if models else ""),
         ),
-        box(
-            "Models",
-            tex(
-                ", ".join(
-                    sorted(
-                        {
-                            take["model"]
-                            for checks in rows.values()
-                            for takes in checks.values()
-                            for take in takes
-                            if take.get("model")
-                        }
-                    )
-                )
-                or "Not recorded"
-            ),
-        ),
-        box("Limitations", tex("\n\n".join(findings.auditor.limitations) or "None recorded.")),
-        box(
-            "Log references",
-            r"\par ".join(
-                tex(ref["address"]) + " --- " + tex(ref["sha256"])
-                for ref in manifest.get("log_references", [])
-            )
-            or "None recorded.",
-        ),
+        # The auditor's limitations are long and in the findings; what bounds the
+        # conclusions is said in the Scope of Report prose.
         r"\end{reportpart}",
         r"\auditpart{Audit Findings}{audit}\begin{reportpart}{Audit Findings}{audit}{sec:auditreport}\auditdestination{findings}",
     ]
@@ -300,8 +528,7 @@ def source(
             + "}{"
             + assessment(code)
             + "}{"
-            + explanation(code)
-            + (r"\par " + evidence(ratings[code].evidence) if code in ratings else "")
+            + (gist(ratings[code].explanation) if code in ratings else explanation(code))
             + "}"
             for code, row in definitions.items()
             if code.startswith(letter + ".")
@@ -309,7 +536,7 @@ def source(
         parts += [
             r"\begin{dimensionreview}{" + key + "}",
             r"\dimensionoverview{" + key + "}{" + explanation(letter) + "}{" + contributions + "}",
-            tex(prose.dimensions.get(letter, "")),
+            text(prose.dimensions.get(letter, "")),
         ]
         for finding in findings.auditor.findings:
             if finding.criterion.split(".")[0] != letter:
@@ -322,36 +549,40 @@ def source(
             )
             parts += [
                 r"\begin{finding}" + label + "{" + tex(finding.issue) + "}{" + severity + "}",
-                r"\findingfield{Criterion}{" + tex(finding.criterion) + "}",
                 r"\findingfield{Condition}{" + tex(finding.explanation) + "}",
-                r"\findingfield{Samples}{"
-                + tex(
-                    f"{len(finding.sample_ids)}/{samples}: " + ", ".join(finding.sample_ids)
-                    if finding.sample_ids
-                    else "Benchmark-wide finding; no individual sample count claimed."
-                )
-                + "}",
-                r"\findingfield{Evidence}{" + evidence(finding.evidence) + "}",
+                r"\findingfield{Samples}{" + tex(affected(finding.sample_ids, samples)) + "}",
                 r"\end{finding}",
             ]
         parts.append(r"\end{dimensionreview}")
+    parts.append(r"\end{reportpart}")
+    if unplaced := [name for name in quotes if name not in placed]:
+        raise ValueError(
+            f"excerpts {', '.join(unplaced)} are declared but not placed: put "
+            "{{excerpt:<id>}} where each belongs in the prose, or remove it"
+        )
     parts += [
-        r"\end{reportpart}\auditpart{Scoring Criteria}{criteria}\auditdestination{criteria}",
+        r"\auditpart{Scoring Criteria}{criteria}\auditdestination{criteria}",
         r"\input{template/sections/ScoringCriteria}\auditpartsend\end{maincontentstyled}",
     ]
     wrapper = (upstream / "reports/Example/Example_Audit.tex").read_text()
+    # short references in the page header: the template's "GL-[number]", and a commit
+    # abbreviated as git does
     for command, value in {
-        "reportno": manifest["files"]["findings.json"]["sha256"][:12],
+        "reportno": "GL-" + manifest["files"]["findings.json"]["sha256"][:6].upper(),
         "evalname": findings.subject.get("task", "Evaluation"),
         "evalscore": ratings["overall"].label,
-        "commitref": str(findings.subject.get("revision") or "Unknown")[:12],
+        "commitref": str(findings.subject.get("revision") or "Unknown")[:7],
     }.items():
         wrapper = re.sub(
             r"\\" + command + r"\{[^}]*\}",
             lambda _, command=command, value=value: "\\" + command + "{" + tex(value) + "}",
             wrapper,
         )
-    return wrapper, "\n".join(parts)
+    wrapper = wrapper.replace(
+        r"\usepackage{auditframework}", r"\usepackage{auditframework}\usepackage{inspectaudit}", 1
+    )
+    content = "\n".join(parts)
+    return wrapper, content
 
 
 async def build(root: Path, bundle: Path) -> Path:
@@ -363,7 +594,10 @@ async def build(root: Path, bundle: Path) -> Path:
             "Write /workspace/report/prose.json using the latex-publishing skill"
         ) from ex
     upstream = await asyncio.to_thread(template)
-    wrapper, content = source(findings, manifest, prose, upstream)
+    # read where they are recorded: the bundle, the audit's inputs, or a log's address
+    viewer = await asyncio.to_thread(viewer_base) if prose.excerpts else None
+    quotes = await asyncio.to_thread(resolve_all, prose.excerpts, bundle, manifest, root, viewer)
+    wrapper, content = source(findings, manifest, prose, upstream, quotes)
     output = root / "rendered-latex"
     if output.exists():
         shutil.rmtree(output)
@@ -375,9 +609,13 @@ async def build(root: Path, bundle: Path) -> Path:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(upstream / name, target)
     shutil.copyfile(upstream / ".latexmkrc", output / ".latexmkrc")
+    shutil.copyfile(STYLE, output / "template" / STYLE.name)
     (output / "report.tex").write_text(wrapper)
     (output / "Content.tex").write_text(content)
     (output / "prose.json").write_bytes(encoded(prose.model_dump()))
+    if quotes:
+        # what the report quotes, as resolved, beside where it was read from and its link
+        (output / "excerpts.txt").write_text("\n\n".join(plain(q) for q in quotes.values()) + "\n")
     (output / "template-provenance.json").write_bytes(
         (Path(__file__).with_name("template.json")).read_bytes()
     )
@@ -444,7 +682,20 @@ def preview_report(root: Path) -> Tool:
         await sandbox().write_file(
             "/workspace/report/report.pdf", (output / "report.pdf").read_bytes()
         )
-        return "Preview ready at /workspace/report/report.pdf. Revise prose.json, then publish_document."
+        quoted = ""
+        if (output / "excerpts.txt").exists():
+            await sandbox().write_file(
+                "/workspace/report/excerpts.txt", (output / "excerpts.txt").read_text()
+            )
+            quoted = (
+                " The excerpts as quoted, with their sources and links, are in "
+                "/workspace/report/excerpts.txt."
+            )
+        return (
+            "Preview ready at /workspace/report/report.pdf."
+            + quoted
+            + " Revise prose.json, then publish_document."
+        )
 
     return execute
 
@@ -473,9 +724,14 @@ async def preflight() -> None:
 
 def publisher() -> Publisher:
     return Publisher(
-        skills=[str(Path(__file__).parent / "skills/latex-publishing")],
+        # the rubric the ratings were made against, to explain them in plain words
+        skills=[
+            str(Path(__file__).parent / "skills/latex-publishing"),
+            str(FRAMEWORK_SKILL.parent),
+        ],
         build=build,
         tools=lambda root: [preview_report(root)],
         validate=validate,
         preflight=preflight,
+        stage=stage_framework,
     )

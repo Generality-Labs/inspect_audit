@@ -12,6 +12,7 @@ from inspect_ai.tool import Tool, ToolError, tool
 from inspect_ai.util import StoreModel, sandbox, store_as
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from ._labels import Source
 from ._verdicts import Evidence
 
 if TYPE_CHECKING:
@@ -37,6 +38,13 @@ class Review(BaseModel):
     label: str
     explanation: str = Field(min_length=1)
     evidence: list[Evidence] = Field(min_length=1)
+    # the competing answers a DEFECT rests on, each with its source, when the review
+    # decides the item on them; empty to keep the investigator's
+    sources: list[Source] = Field(default_factory=list)
+    # on a DEFECT: Epoch's class and sub-reason for the item, when the review decides
+    # them or corrects the worker's (`_labels.SUB_REASONS`); empty to keep the worker's
+    epoch_class: str | None = None
+    sub_reason: str | None = None
 
 
 class Rating(BaseModel):
@@ -44,6 +52,16 @@ class Rating(BaseModel):
     label: str = Field(min_length=1)
     explanation: str = Field(min_length=1)
     evidence: list[Evidence] = Field(min_length=1)
+    # what a publisher's form asks for beside the label: the numbers a rubric row prints
+    # (a score floor and ceiling, runs per model), a sample's design. The publisher
+    # says which keys its rows take; the GL publishers take none.
+    fields: dict[str, str | float | int | None] = Field(default_factory=dict)
+    # a failing label's measured effect on the headline results, where the publisher's
+    # rubric requires one (an Epoch Flag); empty otherwise
+    impact: str = ""
+    # why a label disagrees with a measure the publisher computes from the bundle (an
+    # Epoch scoring row against its defect-rate threshold); empty when it agrees
+    override: str = ""
 
 
 class AuditorFindings(BaseModel):
@@ -133,9 +151,19 @@ def validate_draft(data: Any, register: "Register") -> Findings:
     from ._register import apply_reviews
 
     apply_reviews(register.model_copy(deep=True), draft.auditor.reviews, checks)
+    from ._labels import GRADING_CLASSES, check_class, check_sources
+
     for review in draft.auditor.reviews:
         if not review.explanation.strip():
             raise ValueError("Reviews need an explanation")
+        name = f"review of {review.sample_id} ({review.check})"
+        check_sources(name, review.sources)
+        if (review.epoch_class or review.sub_reason) and review.label != "DEFECT":
+            raise ValueError(f"{name}: only a DEFECT review gives a class")
+        if review.check == "grading-labels":
+            check_class(name, review.epoch_class, review.sub_reason, GRADING_CLASSES)
+        else:
+            check_class(name, review.epoch_class, review.sub_reason)
     for rating in draft.auditor.ratings.values():
         if not rating.label.strip() or not rating.explanation.strip():
             raise ValueError("Ratings need a label and explanation")

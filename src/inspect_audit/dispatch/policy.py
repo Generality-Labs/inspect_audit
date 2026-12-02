@@ -51,6 +51,9 @@ class Limits(FrozenModel):
     # any policy check; the auditor finishes the work or reports why it cannot
     # (report_blocker). "any": submit at whatever coverage (FRICTION 25)
     coverage: Literal["any", "full"] = "any"
+    # each investigator's own budget: past it, it is asked for its best estimate on every
+    # check (a further quarter of it to write them) and its scores carry budget_capped
+    investigator_budget_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 class Permissions(FrozenModel):
@@ -96,12 +99,20 @@ class LaunchPolicy(FrozenModel):
     samples: tuple[str, ...] | None = None
     checks: tuple[str, ...]
     task_args_json: str = "{}"
+    sample_selecting_args: tuple[str, ...] = ()
+    """Names in the task arguments that only select samples: supplied logs may record
+    other values for them (see `_logs._check_header`)."""
     environment_json: str = "{}"
     source: str | None = None
     supplied_logs: tuple[str, ...] = ()
+    logs_provenance: tuple[str, ...] = ()
+    """How the supplied logs' recorded benchmark build differs from the installed one,
+    read at the audit's start; empty when it matches or could not be judged there."""
     limits: Limits = Limits()
     credential_mode: Literal["restricted", "user"] = "user"
     model_configs_json: str = "{}"
+    # Inspect web_search providers for investigators (e.g. {"tavily": true}); "{}" for none
+    search_json: str = "{}"
     configuration_json: str
 
     def benchmark_packages(self, overrides: list[str] | tuple[str, ...] = ()) -> list[str]:
@@ -208,6 +219,7 @@ INVESTIGATION_ARGS = frozenset(
     {
         "task",
         "task_args",
+        "sample_selecting_args",
         "samples",
         "checks",
         "source",
@@ -217,6 +229,9 @@ INVESTIGATION_ARGS = frozenset(
         "notes",
         "paper",
         "install",
+        "search",
+        "soft_cost_limit",
+        "prices",
     }
 )
 
@@ -231,6 +246,7 @@ REGRADE_ARGS = frozenset(
         "epochs",
         "files",
         "source",
+        "sample_selecting_args",
     }
 )
 
@@ -353,6 +369,8 @@ class AuditAuthorizer:
             raise ToolError("a variant needs the policy's declared benchmark.source module")
         if args.get("task") != p.task or canonical(args.get("task_args", {})) != p.task_args_json:
             raise ToolError("regrade task and task_args are fixed by the launch policy")
+        if tuple(args.get("sample_selecting_args") or ()) != p.sample_selecting_args:
+            raise ToolError("sample_selecting_args are fixed by the launch policy")
         judges = [str(m) for m in (args.get("judge") or {}).values()]
         # runs as its judge, or, for a grader that calls no model, as a mock model
         if job.models != (judges[:1] or ["mockllm/model"]):
@@ -426,6 +444,10 @@ class AuditAuthorizer:
                 raise ToolError("investigation paper must be a path or URL")
             if args.get("task") != p.task or args.get("investigator_image") != p.investigator_image:
                 raise ToolError("investigation task and image must match the launch policy")
+            if canonical(args.get("search") or {}) != p.search_json:
+                raise ToolError("investigator web search must match the launch policy")
+            if args.get("soft_cost_limit") != p.limits.investigator_budget_usd:
+                raise ToolError("the investigator budget must match the launch policy")
             source = args.get("source")
             if not isinstance(source, str) or not re.fullmatch(
                 r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*", source
@@ -442,6 +464,8 @@ class AuditAuthorizer:
                 raise ToolError("investigation source must match the launch policy")
             roles = args.get("judge") or {}
             benchmark_args = args.get("task_args", {})
+            if tuple(args.get("sample_selecting_args") or ()) != p.sample_selecting_args:
+                raise ToolError("sample_selecting_args are fixed by the launch policy")
         elif kind is JobKind.VARIANT:
             if set(args) - VARIANT_ARGS or args.get("task") != p.task:
                 raise ToolError("variant job contains configuration outside the launch contract")

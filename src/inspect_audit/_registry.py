@@ -33,6 +33,7 @@ def investigation(
     checks: list[str],
     cost_limit: float | None = None,
     task_args: dict[str, Any] | None = None,
+    sample_selecting_args: list[str] | None = None,
     logs: list[str] | None = None,
     judge: dict[str, str] | None = None,
     judge_configs: dict[str, dict[str, Any]] | None = None,
@@ -49,6 +50,8 @@ def investigation(
     time_limit: int | None = None,
     working_limit: int | None = None,
     install: list[str] | None = None,
+    soft_cost_limit: float | None = None,
+    prices: dict[str, dict[str, float]] | None = None,
 ) -> Task:
     """Investigate a benchmark task from inside its own samples (see `investigation_task` in `_task`).
 
@@ -57,7 +60,13 @@ def investigation(
     a module name. The investigator is the eval's own `--model`. Uncapped unless the
     operator sets `cost_limit`: the launching audit prices its jobs itself (`_spend`).
     `investigator_image` defaults to the published image; "build" builds it locally.
+    `soft_cost_limit` is each investigator's own budget, after which it gives its best
+    estimates; `prices` are the launching audit's prices for its models (Hawk's table),
+    registered here so that budget can be measured.
     """
+    from ._prices import register_prices
+
+    register_prices(prices)
     if isinstance(samples, str) and samples != "all":
         raise ValueError('samples must be a list of sample ids or the literal "all"')
     return investigation_task(
@@ -65,6 +74,7 @@ def investigation(
         samples=samples if samples == "all" else list(samples),
         checks=checks,
         task_args=task_args,
+        sample_selecting_args=sample_selecting_args or (),
         logs=log_files(logs) if logs else None,
         judge=judge,
         judge_configs=judge_configs,
@@ -85,6 +95,7 @@ def investigation(
         message_limit=message_limit,
         time_limit=time_limit,
         working_limit=working_limit,
+        soft_cost_limit=soft_cost_limit,
     )
 
 
@@ -99,6 +110,7 @@ def regrade(
     cost_limit: float | None = None,
     files: dict[str, str] | None = None,
     source: str | None = None,
+    sample_selecting_args: list[str] | None = None,
 ) -> Task:
     """Re-grade recorded attempts with the benchmark's own scorers (`regrade_task` in `_regrade`).
 
@@ -117,6 +129,7 @@ def regrade(
         cost_limit=cost_limit,
         files=files,
         source=source,
+        sample_selecting_args=sample_selecting_args or (),
     )
 
 
